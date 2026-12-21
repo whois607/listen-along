@@ -54,8 +54,12 @@ from spotify_sidebar import Account, SpotifyError, http, load_client_id  # noqa:
 spotify_sidebar.SCOPES_ME = ("user-read-playback-state user-modify-playback-state user-read-currently-playing "
                              "playlist-read-private playlist-modify-private playlist-modify-public")
 
-VERSION = "2.1.0"
+VERSION = "2.1.1"
 WHATS_NEW = [
+    "Fix: when your friend goes offline, their last song is queued or played once only. After that you can "
+    "play anything (like your Liked Songs) without it coming back between songs, until they listen again.",
+    "If your friend pauses at the end of a song, you pause with them; if they don't come back within 90s, "
+    "your own music carries on by itself.",
     "Fresh look, matching Vatu Convert: status pill, cards, and tidier settings.",
     "App version hosted on GitHub Pages (HTTPS), so Firefox installs it as a real app in its own window. "
     "Tap 'Open as app' on this page once to link it.",
@@ -424,6 +428,15 @@ class Player:
         left = (d["item"].get("duration_ms") or 0) - (d.get("progress_ms") or 0)
         return {"playing": bool(d.get("is_playing")), "uri": d["item"].get("uri"), "left": max(0, left)}
 
+    def resume(self):
+        if self.mode == "desktop":
+            return
+        try:
+            self._call("PUT", "/me/player/play")
+        except SpotifyError as e:
+            if e.status not in (403, 404):
+                raise
+
     def pause(self):
         try:
             self._call("PUT", "/me/player/pause")
@@ -638,7 +651,7 @@ class Engine:
         self.phone_url = None
         self.was_playing = None   # friend id -> bool, for "started listening" alerts
         # Resume listening along with whoever you picked last time.
-        self.follow = {"id": settings["follow"], "played": None, "queued": None, "pending": None}
+        self.follow = {"id": settings["follow"], "played": None, "queued": None, "pending": None, "armed": False}
         self.me = {"paused_since": None, "away": False, "parked": False, "checked": 0.0, "user_paused": False, "our_play_at": 0.0}
         self.events = list(load_json(LOG_FILE, []))[-self.LOG_MAX:]
         self.player.switch_method = settings["switch"]
@@ -653,7 +666,7 @@ class Engine:
 
     def set_follow(self, fid):
         with self.lock:
-            self.follow = {"id": fid, "played": None, "queued": None, "pending": None}
+            self.follow = {"id": fid, "played": None, "queued": None, "pending": None, "armed": True}
             self.me = {"paused_since": None, "away": False, "parked": False, "checked": 0.0, "user_paused": False, "our_play_at": 0.0}
             name = self.friends.get(fid, {}).get("name", "friend") if fid else None
         self.settings.set("follow", fid)
@@ -1257,7 +1270,11 @@ class Engine:
             return
         with self.lock:
             fr = self.friends.get(fid)
-        following_live = bool(f["id"] and fr and fr["is_playing"])
+        # "Live" also covers a friend who only just paused (under the offline threshold): they may carry on,
+        # so your copy of their song should stop at its end rather than roll into your own music.
+        just_paused = bool(fr and not fr["is_playing"] and f.get("stopped_since")
+                           and time.time() - f["stopped_since"] < self.OFFLINE_AFTER)
+        following_live = bool(f["id"] and fr and (fr["is_playing"] or just_paused))
         if not following_live and time.time() - self.me["checked"] < 20:
             return
         self.me["checked"] = time.time()
@@ -1273,7 +1290,7 @@ class Engine:
 
         # 1a. Your copy of their song is about to end and they haven't moved on yet:
         #     pause just before the end so Spotify never starts one of your songs / autoplay.
-        if (window and fr and fr["is_playing"] and st["playing"] and f["played"]
+        if (window and fr and st["playing"] and f["played"]
                 and st["uri"] == f["played"] and fr["uri"] == f["played"]
                 and 0 < st["left"] <= 4500 and not f.get("waiting")):
             time.sleep(max(0, st["left"] - 900) / 1000)
@@ -1295,8 +1312,19 @@ class Engine:
             f["waiting"] = True
             self.status = f"Waiting for {fr['name']}'s next song..."
             return
-        if f.get("waiting") and fr and fr["is_playing"] and time.time() - (f.get("played_at") or 0) < 15 * 60:
+        if f.get("waiting") and fr and (fr["is_playing"] or just_paused) and time.time() - (f.get("played_at") or 0) < 15 * 60:
             return  # we paused you on purpose; don't count it as you stopping
+        if f.get("waiting") and f["id"] and fr and not fr["is_playing"] and not st["playing"]:
+            # We paused you waiting for their next song, but they've now gone offline: carry on with your music.
+            f["waiting"] = False
+            self.log(f"{fr['name']} went offline while you waited: carrying on with your own music")
+            self.me["our_play_at"] = time.time()
+            try:
+                self.player.resume()
+            except Exception as e:
+                self.log_err("resuming your music", e)
+            self.status = f"{fr['name']} went offline. Back to your own music."
+            return
         f["waiting"] = False
 
         # 2. You paused / stopped listening
@@ -1399,6 +1427,7 @@ class Engine:
         now = time.time()
         if fr["is_playing"]:
             f["stopped_since"] = None
+            f["armed"] = True          # they're live: the offline action may run once when they stop
             if uri != f["played"]:
                 # Skipping fast? Wait until they settle on a song (seen twice, 2s apart) so you
                 # don't get dragged through songs they've already skipped past.
@@ -1427,8 +1456,14 @@ class Engine:
         f["candidate"] = None
         since = f.get("stopped_since") or now
         f["stopped_since"] = since
+        if f["pending"] and f["pending"]["uri"] == uri:
+            self._play_when_mine_ends(fr)   # finish the one offline action already under way
+            return
+        if not f.get("armed"):
+            return   # offline action only runs once, when they first go offline: you're free to play anything
         if f["played"] and now - since < self.OFFLINE_AFTER:
             return
+        f["armed"] = False
         if self.settings["offline"] == "now":
             if uri != f["played"]:
                 self.log(f"{fr['name']} offline 90s+: switching you to their last song \"{fr['title']}\"")
@@ -1437,8 +1472,6 @@ class Engine:
                 self.status = f"{fr['name']} went offline. Switched to their last song: {fr['title']}"
             return
         if uri in (f["played"], f["queued"]):
-            if f["pending"] and f["pending"]["uri"] == uri:
-                self._play_when_mine_ends(fr)
             return
         try:
             self.player.queue(uri)
@@ -1464,7 +1497,7 @@ class Engine:
                 time.sleep(max(0, left - 300) / 1000)
             self.log(f"your song ended: playing {fr['name']}'s last song \"{fr['title']}\"")
             self.player.play(fr)
-            self.follow.update(played=fr["uri"], pending=None)
+            self.follow.update(played=fr["uri"], pending=None, armed=False)
             self.status = f"Your song ended. Now: {fr['title']} ({fr['name']}'s last song)"
 
     def snapshot(self):
