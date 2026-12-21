@@ -54,41 +54,11 @@ from spotify_sidebar import Account, SpotifyError, http, load_client_id  # noqa:
 spotify_sidebar.SCOPES_ME = ("user-read-playback-state user-modify-playback-state user-read-currently-playing "
                              "playlist-read-private playlist-modify-private playlist-modify-public")
 
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 WHATS_NEW = [
+    'New chart in Listening stats: what everyone plays from (playlists, albums, single songs, Spotify mixes, Liked Songs), compared side by side. It fills in from now on.',
     "Pin friends: tap the pin in the top right of a friend's card to keep them at the top.",
     "Single songs now say 'Single song' instead of a long Spotify code.",
-    "Fix: when your friend goes offline, their last song is queued or played once only. After that you can "
-    "play anything (like your Liked Songs) without it coming back between songs, until they listen again.",
-    "If your friend pauses at the end of a song, you pause with them; if they don't come back within 90s, "
-    "your own music carries on by itself.",
-    "Fresh look, matching Vatu Convert: status pill, cards, and tidier settings.",
-    "App version hosted on GitHub Pages (HTTPS), so Firefox installs it as a real app in its own window. "
-    "Tap 'Open as app' on this page once to link it.",
-    "'You' card remembers the last song it saw you play, so it doesn't show 'Nothing' when Spotify goes idle, "
-    "and the last-played check now always has a friend to compare with.",
-    "New app icon that fits your phone's icon shape (no more dark corners). "
-    "If you already added it to your home screen, remove it and add it again to get the new icon.",
-    "Restart button (bottom of the page) restarts Listen Along from inside the app.",
-    "If it isn't running at all, the app's 'not running' screen has a Start button that opens Termux, "
-    "which starts Listen Along by itself (after the one-time setup command).",
-    "If the app icon can't reach Listen Along (Termux not running), it now shows what to do "
-    "instead of a browser error.",
-    "'You' card now compares your last played with your friend's last song, and if they don't match "
-    "after you've stopped, it fixes it by itself (up to 3 tries, only once their listening has finished).",
-    "Install it as its own app: in Firefox's menu tap 'Add app to Home screen' (Chrome: 'Install app'). "
-    "It then opens in its own window, separate from your Firefox tabs.",
-    "Pausing Spotify now really pauses: listen along stops starting songs on you until you press play.",
-    "That makes 'leave their last song as my last played' actually fire after 2 minutes paused, "
-    "even with Listen along off (it uses the friend you last listened along with).",
-    "It no longer plays one of your queued songs when setting your last played.",
-    "New setting: how long to play their song for your last played (instant up to 31s).",
-    "Install updates from this page: download the new file, then tap Install update.",
-    "Sync moments: a notification when you and a friend happen to play the same song.",
-    "Weekly recap notification every Sunday evening.",
-    "Stats: songs you two shared most, plus a card showing what you're playing.",
-    "Health line shows when the app last checked Spotify, and a watchdog restarts it if it ever stalls.",
-    "Settings, stats and the log can no longer be corrupted by a crash; backups are kept.",
 ]
 API = "https://api.spotify.com/v1"
 # The installable app page (GitHub Pages). Change this if you fork the project.
@@ -279,6 +249,19 @@ class Feed:
 # --------------------------------------------------------------------------- #
 # Playback: Web API (any device, incl. your phone), falling back to the PC app
 # --------------------------------------------------------------------------- #
+def source_type(uri, info=None):
+    """Which bar of the 'What you play from' chart a playing context belongs to."""
+    uri = uri or ""
+    if uri.endswith(":collection") or (info or {}).get("kind") == "Their Liked Songs":
+        return "liked"
+    if uri.startswith("spotify:station:") or ":playlist:37i9dQZF1E" in uri:   # radio, DJ, Daily Mix...
+        return "mix"
+    for word, kind in ((":album:", "album"), (":playlist:", "playlist"), (":track:", "single"), (":search:", "single")):
+        if word in uri:
+            return kind
+    return "other"
+
+
 def shareable_context(ctx):
     """Only reuse a friend's album or normal playlist. Spotify's personal ones
     (DJ, Daily Mix, Radio, Discover Weekly...) start differently for you, e.g. a fresh DJ session."""
@@ -436,7 +419,8 @@ class Player:
         if status == 204 or not d or not d.get("item"):
             return {"playing": False, "uri": None, "left": 0}
         left = (d["item"].get("duration_ms") or 0) - (d.get("progress_ms") or 0)
-        return {"playing": bool(d.get("is_playing")), "uri": d["item"].get("uri"), "left": max(0, left)}
+        return {"playing": bool(d.get("is_playing")), "uri": d["item"].get("uri"), "left": max(0, left),
+                "context": (d.get("context") or {}).get("uri")}
 
     def resume(self):
         if self.mode == "desktop":
@@ -667,6 +651,7 @@ class Engine:
         self.player.switch_method = settings["switch"]
         self.my_left, self.my_left_at = None, 0.0
         self.my_cache = None          # (time, playing, uri)
+        self.my_ctx = None            # what you're playing from (Spotify gives none for a song on its own)
         self._stat_last, self._stat_saved = None, 0.0
         self.stats = load_json(STATS_FILE, {})
         if self.stats and "days" not in self.stats:   # older format
@@ -778,7 +763,7 @@ class Engine:
             return c
         try:
             st = self.player.my_state()
-            self.my_cache = (time.time(), st["playing"], st["uri"])
+            self.my_cache, self.my_ctx = (time.time(), st["playing"], st["uri"]), st.get("context")
             self._remember_mine(st["uri"])
             self._learn_title(st["uri"])
             return self.my_cache
@@ -804,6 +789,10 @@ class Engine:
         if me_playing:
             d["me"] += dt
             d["me_h"][hour] += dt
+            if not (self.follow["id"] and me_uri == self.follow["played"]):   # songs listen along picked aren't your choice
+                kind = source_type(self.my_ctx) if self.my_ctx else "single"
+                src = d.setdefault("me_src", {})
+                src[kind] = src.get(kind, 0) + dt
         songs = self.stats.setdefault("songs", {})
         if not hasattr(self, "_play_seen"):
             self._play_seen = {}
@@ -816,6 +805,8 @@ class Engine:
             if fr["is_playing"]:
                 e["them"] += dt
                 e["them_h"][hour] += dt
+                kind, src = source_type(fr.get("context_uri"), fr.get("context")), e.setdefault("src", {})
+                src[kind] = src.get(kind, 0) + dt
                 if me_playing:
                     same = me_uri == fr["uri"]
                     e["same" if same else "diff"] += dt
@@ -936,23 +927,27 @@ class Engine:
         periods = {}
         for label, keep in (("Today", lambda k: k == today), ("Last 7 days", lambda k: k in week),
                             ("All time", lambda k: True)):
-            me, me_h, fr, active = 0, [0] * 24, {}, 0
+            me, me_h, fr, active, me_src = 0, [0] * 24, {}, 0, {}
             for day, d in days.items():
                 if not keep(day):
                     continue
                 active += 1 if d.get("me", 0) > 60 else 0
                 me += d.get("me", 0)
+                for k, v in d.get("me_src", {}).items():
+                    me_src[k] = me_src.get(k, 0) + v
                 me_h = [x + y for x, y in zip(me_h, d.get("me_h", [0] * 24))]
                 for fid, e in d.get("friends", {}).items():
                     a_ = fr.setdefault(fid, {"name": e["name"], "them": 0, "same": 0, "diff": 0, "plays": 0,
-                                             "them_h": [0] * 24, "days_together": 0})
+                                             "them_h": [0] * 24, "days_together": 0, "src": {}})
                     a_["name"] = e["name"]
                     for k in ("them", "same", "diff", "plays"):
                         a_[k] += e.get(k, 0)
+                    for k, v in e.get("src", {}).items():
+                        a_["src"][k] = a_["src"].get(k, 0) + v
                     a_["them_h"] = [x + y for x, y in zip(a_["them_h"], e.get("them_h", [0] * 24))]
                     if e.get("same", 0) + e.get("diff", 0) > 60:
                         a_["days_together"] += 1
-            periods[label] = {"me": me, "me_h": me_h, "friends": fr, "days_active": active}
+            periods[label] = {"me": me, "me_h": me_h, "me_src": me_src, "friends": fr, "days_active": active}
         daily = []
         for day in last:
             d = days.get(day, {})
@@ -1292,7 +1287,7 @@ class Engine:
             return
         self.me["checked"] = time.time()
         st = self.player.my_state()
-        self.my_cache = (time.time(), st["playing"], st["uri"])
+        self.my_cache, self.my_ctx = (time.time(), st["playing"], st["uri"]), st.get("context")
         self._remember_mine(st["uri"])
         self._learn_title(st["uri"])
         if st["playing"]:
@@ -1555,6 +1550,9 @@ h1{font-size:19px;margin:0;letter-spacing:.3px}h1 small{color:var(--dim);font-we
 .c,.you,.banner{padding:14px}
 .c.on{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
 .n{font-weight:650;font-size:15.5px;display:flex;align-items:center;gap:7px;flex-wrap:wrap}.d{color:var(--dim);font-weight:400;font-size:13px}
+.lg{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12.5px;color:var(--dim);margin:6px 0 2px}.lg i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px}
+.sr{margin:14px 0}.sr .h{display:flex;justify-content:space-between;gap:10px;font-size:14px;font-weight:600}.sr .h span{color:var(--dim);font-weight:400;white-space:nowrap}
+.sb{display:flex;gap:2px;height:14px;margin:6px 0;border-radius:4px;overflow:hidden}.sb i{min-width:2px}.sr .v{font-size:12.5px;color:var(--dim)}
 .c{position:relative}.c .n{padding-right:40px}
 .pin{position:absolute;top:2px;right:2px;width:44px;height:44px;padding:0;border:0;display:grid;place-items:center;color:var(--dim)}
 .pin svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}
@@ -1612,6 +1610,7 @@ footer{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0 6px}
 <div class="ct">Listening per day (last 30 days)</div><div class="cw"><canvas id="chDay"></canvas></div>
 <div class="ct">Time together per day</div><div class="cw"><canvas id="chTog"></canvas></div>
 <div class="ct">When you listen, by hour of day (<span id="hrPer"></span>)</div><div class="cw"><canvas id="chHr"></canvas></div>
+<div class="ct">What everyone plays from (<span id="srcPer"></span>)</div><div id="src"></div>
 <div class="ct">Their top artists (all time)</div><ol class="top" id="tArt"></ol>
 <div class="ct">Their top songs (all time)</div><ol class="top" id="tSong"></ol>
 <div class="ct">Songs you've shared most (both playing at the same time)</div><ol class="top" id="tShared"></ol>
@@ -1673,6 +1672,16 @@ function baseOpts(stacked){return{responsive:true,maintainAspectRatio:false,anim
   y:{stacked,beginAtZero:true,grid:{color:C.grid},border:{display:false},title:{display:true,text:'minutes'}}}}}
 function bar(label,data,color){return{label,data,backgroundColor:color,borderColor:C.surf,borderWidth:{top:0,left:2,right:2,bottom:0},
  borderRadius:4,borderSkipped:'start',maxBarThickness:14}}
+const SRC=[['playlist','Playlists','#338ced'],['album','Albums','#e76624'],['single','Single songs','#00a888'],['mix','Spotify mixes','#d28e05'],['liked','Liked Songs','#b56be0'],['other','Other','#6e7681']];
+function drawSrc(p){const sum=o=>Object.values(o||{}).reduce((a,b)=>a+b,0);
+ const rows=[['You',p.me_src],...Object.values(p.friends).map(f=>[f.name,f.src]).sort((a,b)=>sum(b[1])-sum(a[1]))].filter(r=>sum(r[1])>=60);
+ const used=SRC.filter(([k])=>rows.some(r=>(r[1][k]||0)>0));
+ document.getElementById('srcPer').textContent=statsPer.toLowerCase();
+ document.getElementById('src').innerHTML=!rows.length?'<p class="s">Nothing yet. This fills in as people listen.</p>':
+ `<div class="lg">${used.map(([,n,c])=>`<span><i style="background:${c}"></i>${n}</span>`).join('')}</div>`+rows.map(([name,o])=>{const t=sum(o),on=SRC.filter(([k])=>o[k]>0);
+ return `<div class="sr"><div class="h">${esc(name)}<span>${hm(t)}</span></div><div class="sb">${on.map(([k,n,c])=>`<i style="flex:${o[k]} 0 0;background:${c}" title="${n}: ${hm(o[k])}"></i>`).join('')}</div>
+ <div class="v">${on.slice().sort((a,b)=>o[b[0]]-o[a[0]]).map(([k,n])=>{const q=Math.round(100*o[k]/t);return n+' '+(q||'<1')+'%'}).join(' &middot; ')}</div></div>`}).join('')
+ +'<p class="s">Yours leaves out songs listen along picked for you.</p>'}
 function drawStats(s){if(!s||!s.stats)return;const st=s.stats,p=st.periods[statsPer];if(!p)return;
  const ids=Object.keys(st.periods['All time'].friends);
  const sel=document.getElementById('sfr');
@@ -1690,7 +1699,7 @@ function drawStats(s){if(!s||!s.stats)return;const st=s.stats,p=st.periods[stats
  const top=(st.top||{})[statsFr]||{songs:[],artists:[]};
  document.getElementById('tArt').innerHTML=top.artists.map(([a,n])=>`<li>${esc(a)} <span class="d">· ${n} plays</span></li>`).join('')||'<li class="d">Nothing yet</li>';
  document.getElementById('tSong').innerHTML=top.songs.map(([t,a,n])=>`<li>${esc(t)} <span class="d">· ${esc(a)} · ${n}x</span></li>`).join('')||'<li class="d">Nothing yet</li>';
- document.getElementById('hrPer').textContent=statsPer.toLowerCase();
+ document.getElementById('hrPer').textContent=statsPer.toLowerCase();drawSrc(p);
  if(!document.getElementById('statsBox').open||Date.now()-chartsAt<15000)return;chartsAt=Date.now();
  const labels=st.daily.map(d=>{const x=new Date(d.day+'T00:00');return x.getDate()+'/'+(x.getMonth()+1)});
  const fd=st.daily.map(d=>d.friends[statsFr]||{them:0,same:0,diff:0});

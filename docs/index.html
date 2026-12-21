@@ -20,6 +20,9 @@ h1{font-size:19px;margin:0;letter-spacing:.3px}h1 small{color:var(--dim);font-we
 .c,.you,.banner{padding:14px}
 .c.on{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
 .n{font-weight:650;font-size:15.5px;display:flex;align-items:center;gap:7px;flex-wrap:wrap}.d{color:var(--dim);font-weight:400;font-size:13px}
+.lg{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12.5px;color:var(--dim);margin:6px 0 2px}.lg i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px}
+.sr{margin:14px 0}.sr .h{display:flex;justify-content:space-between;gap:10px;font-size:14px;font-weight:600}.sr .h span{color:var(--dim);font-weight:400;white-space:nowrap}
+.sb{display:flex;gap:2px;height:14px;margin:6px 0;border-radius:4px;overflow:hidden}.sb i{min-width:2px}.sr .v{font-size:12.5px;color:var(--dim)}
 .c{position:relative}.c .n{padding-right:40px}
 .pin{position:absolute;top:2px;right:2px;width:44px;height:44px;padding:0;border:0;display:grid;place-items:center;color:var(--dim)}
 .pin svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}
@@ -77,6 +80,7 @@ footer{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0 6px}
 <div class="ct">Listening per day (last 30 days)</div><div class="cw"><canvas id="chDay"></canvas></div>
 <div class="ct">Time together per day</div><div class="cw"><canvas id="chTog"></canvas></div>
 <div class="ct">When you listen, by hour of day (<span id="hrPer"></span>)</div><div class="cw"><canvas id="chHr"></canvas></div>
+<div class="ct">What everyone plays from (<span id="srcPer"></span>)</div><div id="src"></div>
 <div class="ct">Their top artists (all time)</div><ol class="top" id="tArt"></ol>
 <div class="ct">Their top songs (all time)</div><ol class="top" id="tSong"></ol>
 <div class="ct">Songs you've shared most (both playing at the same time)</div><ol class="top" id="tShared"></ol>
@@ -138,6 +142,16 @@ function baseOpts(stacked){return{responsive:true,maintainAspectRatio:false,anim
   y:{stacked,beginAtZero:true,grid:{color:C.grid},border:{display:false},title:{display:true,text:'minutes'}}}}}
 function bar(label,data,color){return{label,data,backgroundColor:color,borderColor:C.surf,borderWidth:{top:0,left:2,right:2,bottom:0},
  borderRadius:4,borderSkipped:'start',maxBarThickness:14}}
+const SRC=[['playlist','Playlists','#338ced'],['album','Albums','#e76624'],['single','Single songs','#00a888'],['mix','Spotify mixes','#d28e05'],['liked','Liked Songs','#b56be0'],['other','Other','#6e7681']];
+function drawSrc(p){const sum=o=>Object.values(o||{}).reduce((a,b)=>a+b,0);
+ const rows=[['You',p.me_src],...Object.values(p.friends).map(f=>[f.name,f.src]).sort((a,b)=>sum(b[1])-sum(a[1]))].filter(r=>sum(r[1])>=60);
+ const used=SRC.filter(([k])=>rows.some(r=>(r[1][k]||0)>0));
+ document.getElementById('srcPer').textContent=statsPer.toLowerCase();
+ document.getElementById('src').innerHTML=!rows.length?'<p class="s">Nothing yet. This fills in as people listen.</p>':
+ `<div class="lg">${used.map(([,n,c])=>`<span><i style="background:${c}"></i>${n}</span>`).join('')}</div>`+rows.map(([name,o])=>{const t=sum(o),on=SRC.filter(([k])=>o[k]>0);
+ return `<div class="sr"><div class="h">${esc(name)}<span>${hm(t)}</span></div><div class="sb">${on.map(([k,n,c])=>`<i style="flex:${o[k]} 0 0;background:${c}" title="${n}: ${hm(o[k])}"></i>`).join('')}</div>
+ <div class="v">${on.slice().sort((a,b)=>o[b[0]]-o[a[0]]).map(([k,n])=>{const q=Math.round(100*o[k]/t);return n+' '+(q||'<1')+'%'}).join(' &middot; ')}</div></div>`}).join('')
+ +'<p class="s">Yours leaves out songs listen along picked for you.</p>'}
 function drawStats(s){if(!s||!s.stats)return;const st=s.stats,p=st.periods[statsPer];if(!p)return;
  const ids=Object.keys(st.periods['All time'].friends);
  const sel=document.getElementById('sfr');
@@ -155,7 +169,7 @@ function drawStats(s){if(!s||!s.stats)return;const st=s.stats,p=st.periods[stats
  const top=(st.top||{})[statsFr]||{songs:[],artists:[]};
  document.getElementById('tArt').innerHTML=top.artists.map(([a,n])=>`<li>${esc(a)} <span class="d">· ${n} plays</span></li>`).join('')||'<li class="d">Nothing yet</li>';
  document.getElementById('tSong').innerHTML=top.songs.map(([t,a,n])=>`<li>${esc(t)} <span class="d">· ${esc(a)} · ${n}x</span></li>`).join('')||'<li class="d">Nothing yet</li>';
- document.getElementById('hrPer').textContent=statsPer.toLowerCase();
+ document.getElementById('hrPer').textContent=statsPer.toLowerCase();drawSrc(p);
  if(!document.getElementById('statsBox').open||Date.now()-chartsAt<15000)return;chartsAt=Date.now();
  const labels=st.daily.map(d=>{const x=new Date(d.day+'T00:00');return x.getDate()+'/'+(x.getMonth()+1)});
  const fd=st.daily.map(d=>d.friends[statsFr]||{them:0,same:0,diff:0});
