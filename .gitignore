@@ -1,0 +1,12 @@
+# Personal files: never commit these
+.env
+config.json
+accounts/
+.listen_along_key
+listen_along_settings.json*
+listen_along_stats.json*
+listen_along_log.json*
+listen_along.prev.py
+*.tmp
+log.txt
+__pycache__/
