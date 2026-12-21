@@ -1,0 +1,219 @@
+<!doctype html><html><head><script>window.LA_SHELL=1</script><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Listen Along</title>
+<link rel="manifest" href="manifest.webmanifest"><meta name="theme-color" content="#121212">
+<link rel="icon" type="image/png" href="icon-192.png"><link rel="apple-touch-icon" href="icon-192.png">
+<meta name="mobile-web-app-capable" content="yes"><style>
+:root{--bg:#0d1117;--panel:#161b22;--line:#2a313c;--text:#e6edf3;--dim:#8b949e;--accent:#3fb950;--warn:#d29922;--bad:#f85149;--blue:#388bfd}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+body{padding:max(16px,env(safe-area-inset-top)) 14px max(28px,env(safe-area-inset-bottom));max-width:560px;margin:0 auto}
+header{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:6px}
+h1{font-size:19px;margin:0;letter-spacing:.3px}h1 small{color:var(--dim);font-weight:500;font-size:12px;margin-left:6px}
+.pill{border:1px solid var(--line);color:var(--dim);border-radius:999px;padding:5px 11px;font-size:12.5px;display:flex;gap:7px;align-items:center;white-space:nowrap}
+.pill .dot{width:8px;height:8px;border-radius:50%;background:var(--dim)}.pill.ok .dot{background:var(--accent)}
+.pill.stale .dot{background:var(--warn)}.pill.off .dot{background:var(--bad)}.pill.busy .dot{animation:pulse 1s infinite}
+@keyframes pulse{50%{opacity:.2}}
+.s{color:var(--dim);font-size:13px;margin:6px 2px}.err{color:var(--bad);font-size:13px;margin:4px 2px}
+.lbl{font-size:11.5px;color:var(--dim);text-transform:uppercase;letter-spacing:1px;margin:20px 4px 8px}
+.c,.you,.banner,details.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;margin:10px 0}
+.c,.you,.banner{padding:14px}
+.c.on{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.n{font-weight:650;font-size:15.5px;display:flex;align-items:center;gap:7px;flex-wrap:wrap}.d{color:var(--dim);font-weight:400;font-size:13px}
+.t{margin:8px 0 0;font-size:17px;font-weight:600;line-height:1.3}.a{color:var(--dim);font-size:13.5px}
+.x{color:var(--dim);font-size:12.5px;margin-top:6px}.x a{color:var(--accent);font-weight:600;margin-left:6px;text-decoration:none}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#484f58;flex:0 0 auto}
+.p .dot{background:var(--accent);box-shadow:0 0 0 3px rgba(63,185,80,.2)}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.c .btns button{padding:8px 14px;font-size:14px}
+button{font:inherit;cursor:pointer;border-radius:999px;padding:8px 14px;font-size:14px;font-weight:600;border:1px solid var(--line);
+ background:transparent;color:var(--text);margin:0}
+button.g{background:var(--accent);border-color:var(--accent);color:#0d1117}button:active{transform:scale(.97)}
+button.wide{width:100%;padding:12px;margin-top:6px}
+select{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:8px 10px;font:inherit;font-size:14px;max-width:62%}
+.set{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:11px 0;border-bottom:1px solid var(--line);font-size:14px}
+.set:last-child,.chk:last-child{border-bottom:none}
+label.chk{display:flex;gap:10px;align-items:flex-start;padding:11px 0;font-size:14px;border-bottom:1px solid var(--line)}
+input[type=checkbox]{accent-color:var(--accent);width:18px;height:18px;margin:1px 0 0;flex:0 0 auto}
+details.card>summary{padding:14px;font-weight:650;cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center}
+details.card>summary::-webkit-details-marker{display:none}
+details.card>summary::after{content:"\203A";color:var(--dim);font-size:22px;line-height:1;transform:rotate(90deg);transition:transform .15s}
+details.card[open]>summary::after{transform:rotate(-90deg)}
+.in{padding:0 14px 14px}
+.banner{border-color:var(--accent);background:linear-gradient(rgba(63,185,80,.08),rgba(63,185,80,.08)),var(--panel);font-size:14px}
+.banner ul{margin:8px 0 6px 18px;padding:0}.banner li{margin:4px 0}.banner.bad{border-color:var(--bad);background:linear-gradient(rgba(248,81,73,.08),rgba(248,81,73,.08)),var(--panel)}
+.you{background:linear-gradient(135deg,rgba(63,185,80,.10),rgba(56,139,253,.07)),var(--panel)}
+.badge{display:inline-block;border-radius:999px;padding:2px 9px;font-size:12px;font-weight:600;border:1px solid var(--line);color:var(--dim)}
+.badge.g{background:var(--accent);border-color:var(--accent);color:#0d1117}.badge.w{border-color:var(--warn);color:var(--warn)}
+code{background:var(--bg);border:1px solid var(--line);padding:1px 6px;border-radius:6px;font-size:13px}
+#qr{background:#fff;padding:8px;display:inline-block;margin-top:8px;border-radius:10px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px;margin:10px 0}
+.tile{background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+.tile .tv{font-size:21px;font-weight:700;color:var(--text)}.tile .tk{font-size:12px;color:var(--dim)}
+.cw{position:relative;height:200px;margin:6px 0 14px}.ct{font-weight:650;margin:16px 0 4px;font-size:14px}
+.top li{margin:4px 0;font-size:13.5px}.top{padding-left:20px;margin:4px 0}
+table.st{width:100%;border-collapse:collapse;font-size:13px}table.st td,table.st th{padding:7px 4px;text-align:left;border-bottom:1px solid var(--line)}
+table.st th{color:var(--dim);font-weight:600}
+pre#ev{white-space:pre-wrap;font-size:12px;color:var(--dim);margin:0;max-height:60vh;overflow:auto}
+footer{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0 6px}
+</style><script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script></head>
+<body>
+<header><h1>Listen Along<small id="ver"></small></h1><div class="pill busy" id="pill"><span class="dot"></span>Connecting</div></header>
+<div class="s" id="st"></div><div class="err" id="er"></div>
+<div id="down"></div><div id="upd"></div><div id="wn"></div><div id="shellLink"></div>
+<div id="you"></div>
+<div class="lbl">Friends</div>
+<div id="l"></div>
+<div class="lbl">More</div>
+<details id="statsBox" class="card" ontoggle="if(this.open){chartsAt=0;drawStats(lastS)}"><summary>Listening stats</summary><div class="in">
+<div class="set" style="padding-top:0"><select id="per" onchange="statsPer=this.value;chartsAt=0;drawStats(lastS)"><option>Today</option><option>Last 7 days</option><option>All time</option></select>
+<select id="sfr" onchange="statsFr=this.value;chartsAt=0;drawStats(lastS)"></select></div>
+<div class="s" id="since"></div>
+<div class="tiles" id="tiles"></div>
+<div class="ct">Listening per day (last 30 days)</div><div class="cw"><canvas id="chDay"></canvas></div>
+<div class="ct">Time together per day</div><div class="cw"><canvas id="chTog"></canvas></div>
+<div class="ct">When you listen, by hour of day (<span id="hrPer"></span>)</div><div class="cw"><canvas id="chHr"></canvas></div>
+<div class="ct">Their top artists (all time)</div><ol class="top" id="tArt"></ol>
+<div class="ct">Their top songs (all time)</div><ol class="top" id="tSong"></ol>
+<div class="ct">Songs you've shared most (both playing at the same time)</div><ol class="top" id="tShared"></ol>
+<div class="ct">Everyone</div><div id="stt"></div>
+<p class="s">Counts friends with saving on (&#128190;). A play counts after 20 seconds on a song.</p></div></details>
+<details class="card"><summary>Listen along settings</summary><div class="in">
+<div class="set"><span>When they go offline</span><select id="off" onchange="api('/api/offline',{mode:this.value}).then(draw)">
+<option value="queue">Play their last song after mine</option><option value="now">Switch to it straight away</option></select></div>
+<div class="set"><span>Switch songs by</span><select id="sw" onchange="api('/api/switch',{method:this.value}).then(draw)">
+<option value="direct">Direct (A)</option><option value="pause">Pause, then play (B)</option><option value="queue">Queue and skip (C)</option></select></div>
+<label class="chk"><input type="checkbox" id="park" onchange="api('/api/park',{on:this.checked}).then(draw)">
+<span>When I stop listening (paused 2 min), leave their last song as my last played</span></label>
+<div class="set"><span>Play it for</span><select id="psec" onchange="api('/api/park_secs',{secs:this.value}).then(draw)">
+<option value="0">An instant (quietest)</option><option value="1">1 second</option><option value="3">3 seconds</option>
+<option value="10">10 seconds</option><option value="31">31 seconds (real play)</option></select></div></div></details>
+<details class="card"><summary>Notifications</summary><div class="in">
+<p class="s" style="margin-top:0">1. Install the free <b>ntfy</b> app (Play Store).<br>2. Tap +, subscribe to <code id="tp"></code> (server ntfy.sh).<br>
+3. Tap the bell on a friend: you get a ping when they start listening and when they go offline. Tapping it opens the song.</p>
+<label class="chk"><input type="checkbox" id="mom" onchange="api('/api/toggle',{key:'moments',on:this.checked}).then(draw)"><span>Sync moments: when a friend with the bell on and I land on the same song by ourselves</span></label>
+<label class="chk"><input type="checkbox" id="rec" onchange="api('/api/toggle',{key:'recap',on:this.checked}).then(draw)"><span>Weekly recap every Sunday from 7pm</span></label>
+<div class="btns"><button onclick="api('/api/testpush',{}).then(draw)">Send test notification</button>
+<button onclick="api('/api/recap_now',{}).then(draw)">Send recap now</button></div></div></details>
+<details class="card"><summary>Other devices</summary><div class="in"><p class="s" style="margin-top:0">On the same Wi-Fi as the computer running Listen Along: scan this, then add it to your home screen.</p>
+<div id="qr"></div><p class="s" id="pu" style="word-break:break-all"></p></div></details>
+<details class="card"><summary>Debug log</summary><div class="in"><pre id="ev"></pre></div></details>
+<footer><button onclick="doRestart()">Restart Listen Along</button></footer>
+<script>
+const SHELL=!!window.LA_SHELL;const BASE=SHELL?'http://127.0.0.1:8777':'';
+const _u=new URLSearchParams(location.search),_h=new URLSearchParams(location.hash.slice(1));
+let K=_u.get('k')||_h.get('k')||(()=>{try{return localStorage.getItem('la_key')}catch(e){return null}})();
+try{if(K)localStorage.setItem('la_key',K)}catch(e){}
+if(SHELL&&_h.get('k')&&history.replaceState)history.replaceState(null,'',location.pathname);
+if('serviceWorker' in navigator){navigator.serviceWorker.register('sw.js').catch(()=>{})}let qrDone=false;
+async function api(p,b){const r=await fetch(BASE+p+'?k='+encodeURIComponent(K||''),b?{method:'POST',body:JSON.stringify(b)}:{});
+ if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}
+const START_URL='intent:#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;package=com.termux;end';
+function setDown(on,why){const pill=document.getElementById('pill'),d=document.getElementById('down');
+ if(!on){d.innerHTML='';return}
+ pill.className='pill off';pill.innerHTML='<span class="dot"></span>Not running';
+ if(SHELL&&!K){d.innerHTML=`<div class="banner bad"><b>Not paired yet</b><p class="s">Open Listen Along once from your Termux shortcut, then tap <b>Open as app</b> on that page. That links this app to it.</p></div>`;return}
+ d.innerHTML=`<div class="banner bad"><b>Listen Along isn't running</b><p class="s">Start it in Termux, then come back: this page reconnects by itself.</p>
+ <a href="${START_URL}"><button class="g wide">Start Listen Along (opens Termux)</button></a>
+ <p class="s">Or tap your ListenAlong Termux shortcut. If this keeps happening, set Termux's battery use to Unrestricted.</p></div>`}
+function ago(ms){const m=Math.round((Date.now()-ms)/60000);return m<1?'now':m<60?m+'m ago':Math.round(m/60)+'h ago'}
+let statsPer='Today',lastS=null,statsFr=null,chartsAt=0,charts={};
+const C={you:'#338ced',them:'#e76624',same:'#00a888',diff:'#d28e05',grid:'#2a313c',txt:'#8b949e',surf:'#161b22'};
+function hm(sec){sec=Math.round(sec||0);const h=Math.floor(sec/3600),m=Math.round((sec%3600)/60);return h?`${h}h ${m}m`:`${m}m`}
+function mins(x){return Math.round((x||0)/6)/10}
+function tile(v,k){return `<div class="tile"><div class="tv">${v}</div><div class="tk">${k}</div></div>`}
+function mkChart(id,cfg){if(!window.Chart)return;const el=document.getElementById(id);
+ if(charts[id]){charts[id].data=cfg.data;charts[id].update('none');return}
+ Chart.defaults.color=C.txt;Chart.defaults.font.family='system-ui,sans-serif';
+ charts[id]=new Chart(el,cfg)}
+function baseOpts(stacked){return{responsive:true,maintainAspectRatio:false,animation:false,
+ interaction:{mode:'index',intersect:false},
+ plugins:{legend:{position:'top',align:'start',labels:{boxWidth:10,boxHeight:10,usePointStyle:true,pointStyle:'rectRounded'}},
+  tooltip:{callbacks:{label:c=>`${c.dataset.label}: ${hm((c.raw||0)*60)}`}}},
+ scales:{x:{stacked,grid:{display:false},ticks:{maxRotation:0,autoSkip:true,maxTicksLimit:8}},
+  y:{stacked,beginAtZero:true,grid:{color:C.grid},border:{display:false},title:{display:true,text:'minutes'}}}}}
+function bar(label,data,color){return{label,data,backgroundColor:color,borderColor:C.surf,borderWidth:{top:0,left:2,right:2,bottom:0},
+ borderRadius:4,borderSkipped:'start',maxBarThickness:14}}
+function drawStats(s){if(!s||!s.stats)return;const st=s.stats,p=st.periods[statsPer];if(!p)return;
+ const ids=Object.keys(st.periods['All time'].friends);
+ const sel=document.getElementById('sfr');
+ if(!statsFr||!ids.includes(statsFr))statsFr=(ids.includes(s.following)?s.following:ids[0])||null;
+ sel.innerHTML=ids.map(id=>`<option value="${id}" ${id===statsFr?'selected':''}>${esc(st.periods['All time'].friends[id].name)}</option>`).join('');
+ document.getElementById('since').textContent=st.started?`Recording since ${st.started}`:'';
+ const f=(p.friends[statsFr])||{them:0,same:0,diff:0,plays:0,them_h:Array(24).fill(0),days_together:0,name:''};
+ const sync=p.me?Math.round(100*f.same/p.me):0;
+ document.getElementById('tiles').innerHTML=tile(hm(p.me),'You listened')+tile(hm(f.them),(esc(f.name)||'They')+' listened')
+  +tile(hm(f.same),'Together, same song')+tile(hm(f.diff),'Together, different')
+  +tile(sync+'%','Of your listening in sync')+tile(f.plays||0,'Songs they played')
+  +(statsPer==='Today'?'':tile(f.days_together||0,'Days you overlapped'));
+ const rows=Object.values(p.friends).map(x=>`<tr><td>${esc(x.name)}</td><td>${hm(x.them)}</td><td>${hm(x.same)}</td><td>${hm(x.diff)}</td></tr>`).join('');
+ document.getElementById('stt').innerHTML=`<table class="st"><tr><th>Friend</th><th>They listened</th><th>Together, same</th><th>Together, different</th></tr>${rows||'<tr><td colspan="4">No data yet</td></tr>'}</table>`;
+ const top=(st.top||{})[statsFr]||{songs:[],artists:[]};
+ document.getElementById('tArt').innerHTML=top.artists.map(([a,n])=>`<li>${esc(a)} <span class="d">· ${n} plays</span></li>`).join('')||'<li class="d">Nothing yet</li>';
+ document.getElementById('tSong').innerHTML=top.songs.map(([t,a,n])=>`<li>${esc(t)} <span class="d">· ${esc(a)} · ${n}x</span></li>`).join('')||'<li class="d">Nothing yet</li>';
+ document.getElementById('hrPer').textContent=statsPer.toLowerCase();
+ if(!document.getElementById('statsBox').open||Date.now()-chartsAt<15000)return;chartsAt=Date.now();
+ const labels=st.daily.map(d=>{const x=new Date(d.day+'T00:00');return x.getDate()+'/'+(x.getMonth()+1)});
+ const fd=st.daily.map(d=>d.friends[statsFr]||{them:0,same:0,diff:0});
+ const line=(label,data,color)=>({label,data,borderColor:color,backgroundColor:color,borderWidth:2,pointRadius:0,pointHoverRadius:5,tension:0});
+ mkChart('chDay',{type:'line',data:{labels,datasets:[line('You',st.daily.map(d=>mins(d.me)),C.you),line(f.name||'Them',fd.map(x=>mins(x.them)),C.them)]},options:baseOpts(false)});
+ mkChart('chTog',{type:'bar',data:{labels,datasets:[bar('Same song',fd.map(x=>mins(x.same)),C.same),bar('Different songs',fd.map(x=>mins(x.diff)),C.diff)]},options:baseOpts(true)});
+ const hl=[...Array(24).keys()].map(h=>(h%12||12)+(h<12?'am':'pm'));
+ mkChart('chHr',{type:'line',data:{labels:hl,datasets:[line('You',p.me_h.map(mins),C.you),line(f.name||'Them',(f.them_h||[]).map(mins),C.them)]},options:baseOpts(false)});
+}
+function agoS(sec){sec=sec||0;return sec<90?sec+'s':sec<5400?Math.round(sec/60)+'m':Math.round(sec/3600)+'h'}
+let updating=false;
+async function doUpdate(){if(updating)return;updating=true;const b=document.getElementById('upd');
+ b.innerHTML='<div class="banner">Installing update...</div>';
+ let r;try{r=await api('/api/update',{})}catch(e){r={ok:false,msg:'Lost connection during install'}}
+ b.innerHTML=`<div class="banner">${esc(r.msg||'')}</div>`;
+ if(r.ok&&String(r.msg).includes('restarting')){for(let i=0;i<40;i++){await new Promise(x=>setTimeout(x,1500));
+  try{await api('/api/state');location.reload();return}catch(e){}}}
+ updating=false}
+async function doRestart(){if(!confirm('Restart Listen Along?'))return;
+ let r;try{r=await api('/api/restart',{})}catch(e){r={msg:'restarting'}}
+ document.getElementById('st').textContent=r.msg==='restarting'?'Restarting...':r.msg;
+ if(r.msg==='restarting'){for(let i=0;i<40;i++){await new Promise(x=>setTimeout(x,1500));try{await api('/api/state');location.reload();return}catch(e){}}}}
+function drawExtras(s){
+ document.getElementById('ver').textContent='v'+s.version;
+ const shl=document.getElementById('shellLink');let hide=false;try{hide=localStorage.getItem('la_hide_app')==='1'}catch(e){}
+ shl.innerHTML=(!SHELL&&s.shell_url&&location.hostname==='127.0.0.1'&&!hide)?`<div class="banner"><b>Use it as an app</b><p class="s">Opens in its own window, separate from your browser tabs.</p>
+ <div class="btns"><a href="${s.shell_url}#k=${encodeURIComponent(K)}"><button class="g">Open as app</button></a><button onclick="try{localStorage.setItem('la_hide_app','1')}catch(e){};draw()">Hide</button></div></div>`:'';
+ document.getElementById('mom').checked=!!s.moments;document.getElementById('rec').checked=!!s.recap;
+ const stale=s.alive_s>60;
+ const pill=document.getElementById('pill');
+ pill.className='pill '+(stale?'stale':'ok');pill.innerHTML=`<span class="dot"></span>${stale?'Stale: ':''}checked ${agoS(s.alive_s)} ago`;
+ if(!updating)document.getElementById('upd').innerHTML=s.update?`<div class="banner">Update <b>v${esc(s.update.version)}</b> is in your Downloads. <button class="g" onclick="doUpdate()">Install update</button></div>`:'';
+ document.getElementById('wn').innerHTML=(s.seen_version!==s.version)?`<div class="banner"><b>New in v${esc(s.version)}</b><ul>${(s.whats_new||[]).map(x=>'<li>'+esc(x)+'</li>').join('')}</ul><button class="g" onclick="api('/api/seen',{}).then(draw)">Got it</button></div>`:'';
+ const y=s.you;let yb='';
+ if(y){const fol=s.friends.find(f=>f.id===s.following);
+  const badge=y.away?'<span class="badge w">Stopped listening</span>':y.user_paused?'<span class="badge w">Paused: listen along on hold</span>':
+   y.in_sync&&fol?`<span class="badge g">In sync with ${esc(fol.name)}</span>`:y.playing?'<span class="badge">Playing</span>':'<span class="badge">Paused</span>';
+  const ck=y.check;let cl='';
+  if(ck){const tag=ck.ok?'<span style="color:#1db954">&#10003; matches</span>':(ck.away?(ck.their_playing?'<span style="color:#a7a7a7">they&#39;re still listening: will match their final song once they stop</span>':'<span style="color:#d28e05">&#10007; doesn&#39;t match yet (fixing it)</span>'):'<span style="color:#a7a7a7">will match once you stop for 2 min</span>');
+   cl=`<div class="x" style="margin-top:8px">Last played check: ${tag}<br>Yours: ${esc(ck.mine)} &middot; ${esc(ck.friend)}'s ${ck.their_playing?'current':'last'}: ${esc(ck.their)}</div>`}
+  const lk=y.last_known?`<div class="x">Last song seen ${agoS(y.last_known_ago)} ago (Spotify is idle)</div>`:'';
+  yb=`<div class="you"><div class="n">You${badge}</div><div class="t">${esc(y.title)}</div>${lk}<div class="a">${esc(y.artist||'')}</div>${cl}</div>`}
+ document.getElementById('you').innerHTML=yb;
+ const sh=((s.stats||{}).top||{})[statsFr]||{};
+ document.getElementById('tShared').innerHTML=(sh.shared||[]).map(([t,a,sec])=>`<li>${esc(t)} <span class="d">&middot; ${esc(a)} &middot; ${hm(sec)}</span></li>`).join('')||'<li class="d">Nothing yet</li>';
+}
+function ctxLine(c){if(!c)return '';const n=c.name?': '+esc(c.name):'';
+return `<div class="x">${esc(c.kind)}${n}${c.url?` <a href="${c.url}" onclick="event.preventDefault();api('/api/open',{url:'${c.url}'}).then(draw)">Open</a>`:''}</div>`}
+function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+async function draw(){let s;try{s=await api('/api/state')}catch(e){setDown(true,e);return}
+setDown(false);
+document.getElementById('st').textContent=s.status+'  ('+s.player+' playback)';
+document.getElementById('er').textContent=s.error||'';
+document.getElementById('ev').textContent=(s.events||[]).slice().reverse().join('\n')||'Nothing yet';lastS=s;drawStats(s);document.getElementById('off').value=s.offline;document.getElementById('sw').value=s.switch;document.getElementById('park').checked=s.park;document.getElementById('psec').value=String(s.park_secs||0);document.getElementById('tp').textContent=s.topic;drawExtras(s);
+if(!qrDone&&s.phone_url){document.getElementById('pu').textContent=s.phone_url;
+ if(window.QRCode){new QRCode(document.getElementById('qr'),{text:s.phone_url,width:180,height:180})}qrDone=true}
+if(!s.phone_url)document.getElementById('pu').textContent='Phone access is off (started with --local or no Wi-Fi found).';
+document.getElementById('l').innerHTML=s.friends.map(f=>{const on=f.id===s.following,nt=s.notify.includes(f.id),sv=!(s.save_off||[]).includes(f.id),pl=(s.playlists||{})[f.id];
+return `<div class="c ${on?'on':''} ${f.is_playing?'p':''}"><div class="n"><span class="dot"></span>${esc(f.name)}
+<span class="d">${f.is_playing?'listening now':'&middot; '+ago(f.timestamp)}</span></div><div class="t">${esc(f.title)}</div>
+<div class="a">${esc(f.artist)}</div>${ctxLine(f.context)}${pl?`<div class="x">Their songs: <a href="https://open.spotify.com/playlist/${pl}" onclick="event.preventDefault();api('/api/open',{url:'https://open.spotify.com/playlist/${pl}'}).then(draw)">Open playlist</a></div>`:''}<div class="btns"><button onclick="api('/api/play',{id:'${f.id}'}).then(draw)">Play</button>
+<button class="${on?'g':'k'}" onclick="api('/api/follow',{id:${on?'null':`'${f.id}'`}}).then(draw)">${on?'Listening along':'Listen along'}</button>
+<button class="${sv?'g':'k'}" title="Save every song they play to a playlist" onclick="api('/api/save',{id:'${f.id}',on:${!sv}}).then(draw)">${sv?'&#128190; Saving':'&#128190; Off'}</button>
+<button class="${nt?'g':'k'}" title="Push notification when they start listening" onclick="api('/api/notify',{id:'${f.id}',on:${!nt}}).then(draw)">${nt?'&#128276; On':'&#128277;'}</button></div></div>`}).join('')||'<p class="s">No friend activity yet.</p>'}
+draw();setInterval(draw,3000)</script></body></html>

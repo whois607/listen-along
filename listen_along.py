@@ -54,8 +54,13 @@ from spotify_sidebar import Account, SpotifyError, http, load_client_id  # noqa:
 spotify_sidebar.SCOPES_ME = ("user-read-playback-state user-modify-playback-state user-read-currently-playing "
                              "playlist-read-private playlist-modify-private playlist-modify-public")
 
-VERSION = "2.0.4"
+VERSION = "2.1.0"
 WHATS_NEW = [
+    "Fresh look, matching Vatu Convert: status pill, cards, and tidier settings.",
+    "App version hosted on GitHub Pages (HTTPS), so Firefox installs it as a real app in its own window. "
+    "Tap 'Open as app' on this page once to link it.",
+    "'You' card remembers the last song it saw you play, so it doesn't show 'Nothing' when Spotify goes idle, "
+    "and the last-played check now always has a friend to compare with.",
     "New app icon that fits your phone's icon shape (no more dark corners). "
     "If you already added it to your home screen, remove it and add it again to get the new icon.",
     "Restart button (bottom of the page) restarts Listen Along from inside the app.",
@@ -80,6 +85,8 @@ WHATS_NEW = [
     "Settings, stats and the log can no longer be corrupted by a crash; backups are kept.",
 ]
 API = "https://api.spotify.com/v1"
+# The installable app page (GitHub Pages). Change this if you fork the project.
+SHELL_URL = "https://whois607.github.io/listen-along/"
 POLL_SECONDS = 8
 DEFAULT_PORT = 8777
 
@@ -576,7 +583,7 @@ class Settings:
     """Remembers your choices between restarts."""
     def __init__(self):
         self.data = {"follow": None, "notify": [], "offline": "queue", "park": True, "last_follow": None, "park_secs": 0,
-                     "moments": True, "recap": True, "recap_sent": None, "save_off": [], "playlists": {}, "switch": "direct",
+                     "moments": True, "recap": True, "recap_sent": None, "my_last": None, "save_off": [], "playlists": {}, "switch": "direct",
                      "ntfy_topic": "listen-along-" + secrets.token_hex(6)}
         loaded = load_json(SETTINGS_FILE, {})
         self.data.update(loaded)
@@ -746,6 +753,8 @@ class Engine:
         try:
             st = self.player.my_state()
             self.my_cache = (time.time(), st["playing"], st["uri"])
+            self._remember_mine(st["uri"])
+            self._learn_title(st["uri"])
             return self.my_cache
         except Exception:
             return None
@@ -815,27 +824,36 @@ class Engine:
 
     def _you_card(self):
         c = self.my_cache
+        last = self.settings["my_last"]
         if not c:
-            return None
-        t = getattr(self.feed, "tracks", {}).get(c[2]) or {}
+            if not last:
+                return None
+            c = (time.time(), False, None)   # not checked yet since starting: show the remembered song
+        shown = c[2] or (last[0] if last else None)
+        t = getattr(self.feed, "tracks", {}).get(shown) or {}
+        if shown and not t:
+            self._learn_title(shown)
+            t = getattr(self.feed, "tracks", {}).get(shown) or {}
         fid = self.follow["id"]
         fr = self.friends.get(fid) if fid else None
         return {"age_s": round(time.time() - c[0]), "playing": c[1], "uri": c[2],
-                "title": t.get("title") or ("Nothing" if not c[2] else "Unknown song"),
+                "title": t.get("title") or ("Nothing yet" if not shown else "Unknown song"),
+                "last_known": bool(not c[2] and last), "last_known_ago": round(time.time() - last[1]) if last else None,
                 "artist": t.get("artist", ""),
                 "in_sync": bool(fr and c[2] and fr["uri"] == c[2] and c[1]),
                 "user_paused": self.me.get("user_paused"), "away": self.me.get("away"),
                 "check": self._last_played_check(c)}
 
     def _last_played_check(self, c):
-        fid = self.follow["id"] or self.settings["last_follow"]
+        fid = self._park_friend_id()
         fr = self.friends.get(fid) if fid else None
         if not fr or not self.settings["park"]:
             return None
-        mine = getattr(self.feed, "tracks", {}).get(c[2], {}).get("title") if c[2] else None
+        uri = self._my_effective_uri(c[2])
+        mine = getattr(self.feed, "tracks", {}).get(uri, {}).get("title") if uri else None
         return {"friend": fr["name"], "their": fr["title"], "their_playing": fr["is_playing"],
-                "mine": mine or ("nothing" if not c[2] else "unknown song"),
-                "ok": bool(c[2] and c[2] == fr["uri"]), "away": bool(self.me.get("away"))}
+                "mine": mine or ("nothing yet" if not uri else "unknown song"),
+                "ok": bool(uri and uri == fr["uri"]), "away": bool(self.me.get("away"))}
 
     def _sync_moment(self, fid, fr):
         """You and a friend landed on the same song on your own (not via listen along)."""
@@ -981,13 +999,39 @@ class Engine:
         t = getattr(self.feed, "tracks", {}).get(uri) if self.feed else None
         return f'"{t["title"]}"' if t else (uri or "nothing")
 
+    def _park_friend_id(self):
+        """Friend used for 'last played': the one you're listening along with, else the last one,
+        else your only friend, else your first friend with the bell on."""
+        if self.follow["id"]:
+            return self.follow["id"]
+        if self.settings["last_follow"]:
+            return self.settings["last_follow"]
+        ids = list(self.friends)
+        if len(ids) == 1:
+            return ids[0]
+        for fid in self.settings["notify"]:
+            if fid in self.friends:
+                return fid
+        return None
+
+    def _remember_mine(self, uri):
+        """Remember the last song we saw YOU on (Spotify reports nothing once your app goes idle)."""
+        if uri and (not self.settings["my_last"] or self.settings["my_last"][0] != uri):
+            self.settings.set("my_last", [uri, time.time()])
+        elif uri:
+            self.settings.data["my_last"][1] = time.time()
+
+    def _my_effective_uri(self, uri):
+        return uri or ((self.settings["my_last"] or [None])[0])
+
     def _recheck_last_played(self, fr, st):
         """While you're away: does your last played still match their last song? If not, fix it.
         Only once their listening has finished (so it doesn't blip every time they change songs),
         or if our own attempt didn't land. At most 3 tries per song, a minute apart."""
-        if st["uri"] == fr["uri"]:
+        mine = self._my_effective_uri(st["uri"])
+        if mine == fr["uri"]:
             return
-        failed_ours = st["uri"] != self.me.get("park_target")
+        failed_ours = mine != self.me.get("park_target")
         if fr["is_playing"] and not failed_ours:
             return
         tries = self.me.setdefault("park_tries", {})
@@ -995,7 +1039,7 @@ class Engine:
         if n >= 3 or time.time() - last < 60:
             return
         tries[fr["uri"]] = (n + 1, time.time())
-        self.log(f"check: your last played ({self.feed_title(st['uri'])}) doesn't match {fr['name']}'s "
+        self.log(f"check: your last played ({self.feed_title(mine)}) doesn't match {fr['name']}'s "
                  f"last song (\"{fr['title']}\"), fixing it (try {n + 1} of 3)")
         try:
             how = self._park_quietly(fr)
@@ -1208,7 +1252,7 @@ class Engine:
     def _check_me(self):
         """Watches your own Spotify: stops autoplay sneaking in between songs, and notices when you stop."""
         f = self.follow
-        fid = f["id"] or (self.settings["last_follow"] if self.settings["park"] else None)
+        fid = f["id"] or (self._park_friend_id() if self.settings["park"] else None)
         if not fid or self.player.mode == "desktop":
             return
         with self.lock:
@@ -1219,6 +1263,7 @@ class Engine:
         self.me["checked"] = time.time()
         st = self.player.my_state()
         self.my_cache = (time.time(), st["playing"], st["uri"])
+        self._remember_mine(st["uri"])
         self._learn_title(st["uri"])
         if st["playing"]:
             self.my_left, self.my_left_at = st["left"], time.time()
@@ -1428,7 +1473,7 @@ class Engine:
             return {"friends": fl, "following": self.follow["id"], "status": self.status,
                     "error": self.error, "player": ("Spotify app" if self.player.mode == "desktop" else self.player.mode),
                     "notify": self.settings["notify"], "offline": self.settings["offline"], "park": self.settings["park"], "park_secs": self.settings["park_secs"],
-                    "version": VERSION, "whats_new": WHATS_NEW,
+                    "version": VERSION, "whats_new": WHATS_NEW, "shell_url": SHELL_URL,
                     "moments": self.settings["moments"], "recap": self.settings["recap"],
                     "seen_version": self.settings.data.get("seen_version"),
                     "update": getattr(self, "update_available", None),
@@ -1448,61 +1493,71 @@ PAGE = """<!doctype html><html><head><meta charset="utf-8">
 <link rel="manifest" href="/manifest.webmanifest?k=__KEY__"><meta name="theme-color" content="#121212">
 <link rel="icon" type="image/png" href="/icon-192.png"><link rel="apple-touch-icon" href="/icon-192.png">
 <meta name="mobile-web-app-capable" content="yes"><style>
-body{margin:0;background:#121212;color:#fff;font:15px system-ui,sans-serif}
-h1{font-size:18px;margin:16px 16px 6px}.s{color:#a7a7a7;font-size:13px;margin:0 16px 10px}
-.c{background:#1e1e1e;margin:8px 12px;padding:12px;border-radius:10px}
-.c.on{outline:2px solid #1db954}.n{font-weight:600}.d{color:#a7a7a7}
-.t{margin:4px 0 0}.a{color:#a7a7a7;font-size:13px}.x{color:#a7a7a7;font-size:12px;margin-top:4px}
-.banner{background:#1e3a2a;border:1px solid #1db954;border-radius:10px;margin:8px 12px;padding:10px 12px;font-size:14px}
-.banner ul{margin:6px 0 4px 18px;padding:0}.banner li{margin:3px 0}
-.you{background:#1a2433;border-radius:10px;margin:8px 12px;padding:10px 12px}.badge{display:inline-block;border-radius:10px;padding:2px 8px;font-size:12px;margin-left:6px;background:#333}
-.badge.g{background:#1db954;color:#000}.badge.w{background:#d28e05;color:#000}
-.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px;margin:8px 0}
-.tile{background:#262626;border-radius:8px;padding:8px 10px}.tile .tv{font-size:20px;font-weight:700;color:#fff}.tile .tk{font-size:12px;color:#a7a7a7}
-.cw{position:relative;height:200px;margin:6px 0 14px}.ct{font-weight:600;margin:12px 0 2px;font-size:14px}
-.top li{margin:3px 0;font-size:13px}.top{padding-left:18px;margin:4px 0}
-table.st{width:100%;border-collapse:collapse;font-size:13px}table.st td,table.st th{padding:5px 4px;text-align:left;border-bottom:1px solid #333}table.st th{color:#a7a7a7;font-weight:600}.x a{color:#1db954;font-weight:600;margin-left:6px}
-.dot{display:inline-block;width:8px;height:8px;border-radius:4px;background:#555;margin-right:6px}
-.p .dot{background:#1db954}button{border:0;border-radius:16px;padding:7px 14px;margin:8px 6px 0 0;font-weight:600;cursor:pointer}
-.g{background:#1db954}.k{background:#333;color:#fff}.err{color:#e22134;margin:0 16px}
-select{background:#333;color:#fff;border:0;border-radius:8px;padding:6px}
-details{margin:6px 12px;background:#1e1e1e;border-radius:10px;padding:10px 12px}
-summary{cursor:pointer;font-weight:600}code{background:#333;padding:2px 5px;border-radius:4px}
-#qr{background:#fff;padding:8px;display:inline-block;margin-top:8px;border-radius:6px}
+:root{--bg:#0d1117;--panel:#161b22;--line:#2a313c;--text:#e6edf3;--dim:#8b949e;--accent:#3fb950;--warn:#d29922;--bad:#f85149;--blue:#388bfd}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+body{padding:max(16px,env(safe-area-inset-top)) 14px max(28px,env(safe-area-inset-bottom));max-width:560px;margin:0 auto}
+header{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:6px}
+h1{font-size:19px;margin:0;letter-spacing:.3px}h1 small{color:var(--dim);font-weight:500;font-size:12px;margin-left:6px}
+.pill{border:1px solid var(--line);color:var(--dim);border-radius:999px;padding:5px 11px;font-size:12.5px;display:flex;gap:7px;align-items:center;white-space:nowrap}
+.pill .dot{width:8px;height:8px;border-radius:50%;background:var(--dim)}.pill.ok .dot{background:var(--accent)}
+.pill.stale .dot{background:var(--warn)}.pill.off .dot{background:var(--bad)}.pill.busy .dot{animation:pulse 1s infinite}
+@keyframes pulse{50%{opacity:.2}}
+.s{color:var(--dim);font-size:13px;margin:6px 2px}.err{color:var(--bad);font-size:13px;margin:4px 2px}
+.lbl{font-size:11.5px;color:var(--dim);text-transform:uppercase;letter-spacing:1px;margin:20px 4px 8px}
+.c,.you,.banner,details.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;margin:10px 0}
+.c,.you,.banner{padding:14px}
+.c.on{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.n{font-weight:650;font-size:15.5px;display:flex;align-items:center;gap:7px;flex-wrap:wrap}.d{color:var(--dim);font-weight:400;font-size:13px}
+.t{margin:8px 0 0;font-size:17px;font-weight:600;line-height:1.3}.a{color:var(--dim);font-size:13.5px}
+.x{color:var(--dim);font-size:12.5px;margin-top:6px}.x a{color:var(--accent);font-weight:600;margin-left:6px;text-decoration:none}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#484f58;flex:0 0 auto}
+.p .dot{background:var(--accent);box-shadow:0 0 0 3px rgba(63,185,80,.2)}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.c .btns button{padding:8px 14px;font-size:14px}
+button{font:inherit;cursor:pointer;border-radius:999px;padding:8px 14px;font-size:14px;font-weight:600;border:1px solid var(--line);
+ background:transparent;color:var(--text);margin:0}
+button.g{background:var(--accent);border-color:var(--accent);color:#0d1117}button:active{transform:scale(.97)}
+button.wide{width:100%;padding:12px;margin-top:6px}
+select{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:8px 10px;font:inherit;font-size:14px;max-width:62%}
+.set{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:11px 0;border-bottom:1px solid var(--line);font-size:14px}
+.set:last-child,.chk:last-child{border-bottom:none}
+label.chk{display:flex;gap:10px;align-items:flex-start;padding:11px 0;font-size:14px;border-bottom:1px solid var(--line)}
+input[type=checkbox]{accent-color:var(--accent);width:18px;height:18px;margin:1px 0 0;flex:0 0 auto}
+details.card>summary{padding:14px;font-weight:650;cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center}
+details.card>summary::-webkit-details-marker{display:none}
+details.card>summary::after{content:"\\203A";color:var(--dim);font-size:22px;line-height:1;transform:rotate(90deg);transition:transform .15s}
+details.card[open]>summary::after{transform:rotate(-90deg)}
+.in{padding:0 14px 14px}
+.banner{border-color:var(--accent);background:linear-gradient(rgba(63,185,80,.08),rgba(63,185,80,.08)),var(--panel);font-size:14px}
+.banner ul{margin:8px 0 6px 18px;padding:0}.banner li{margin:4px 0}.banner.bad{border-color:var(--bad);background:linear-gradient(rgba(248,81,73,.08),rgba(248,81,73,.08)),var(--panel)}
+.you{background:linear-gradient(135deg,rgba(63,185,80,.10),rgba(56,139,253,.07)),var(--panel)}
+.badge{display:inline-block;border-radius:999px;padding:2px 9px;font-size:12px;font-weight:600;border:1px solid var(--line);color:var(--dim)}
+.badge.g{background:var(--accent);border-color:var(--accent);color:#0d1117}.badge.w{border-color:var(--warn);color:var(--warn)}
+code{background:var(--bg);border:1px solid var(--line);padding:1px 6px;border-radius:6px;font-size:13px}
+#qr{background:#fff;padding:8px;display:inline-block;margin-top:8px;border-radius:10px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px;margin:10px 0}
+.tile{background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+.tile .tv{font-size:21px;font-weight:700;color:var(--text)}.tile .tk{font-size:12px;color:var(--dim)}
+.cw{position:relative;height:200px;margin:6px 0 14px}.ct{font-weight:650;margin:16px 0 4px;font-size:14px}
+.top li{margin:4px 0;font-size:13.5px}.top{padding-left:20px;margin:4px 0}
+table.st{width:100%;border-collapse:collapse;font-size:13px}table.st td,table.st th{padding:7px 4px;text-align:left;border-bottom:1px solid var(--line)}
+table.st th{color:var(--dim);font-weight:600}
+pre#ev{white-space:pre-wrap;font-size:12px;color:var(--dim);margin:0;max-height:60vh;overflow:auto}
+footer{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0 6px}
 </style><script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script></head>
-<body><h1>Listen Along <span style="font-size:12px;color:#a7a7a7;font-weight:400" id="ver"></span></h1>
-<div class="s" id="health"></div>
-<div id="upd"></div><div id="wn"></div>
+<body>
+<header><h1>Listen Along<small id="ver"></small></h1><div class="pill busy" id="pill"><span class="dot"></span>Connecting</div></header>
 <div class="s" id="st"></div><div class="err" id="er"></div>
+<div id="down"></div><div id="upd"></div><div id="wn"></div><div id="shellLink"></div>
 <div id="you"></div>
-<div class="s">When they go offline:
-<select id="off" onchange="api('/api/offline',{mode:this.value}).then(draw)">
-<option value="queue">Play their last song after mine</option>
-<option value="now">Switch to their last song straight away</option></select></div>
-<div class="s">Switch songs by:
-<select id="sw" onchange="api('/api/switch',{method:this.value}).then(draw)">
-<option value="direct">Direct (A)</option><option value="pause">Pause first, then play (B)</option>
-<option value="queue">Queue and skip (C)</option></select></div>
-<div class="s"><label><input type="checkbox" id="park" onchange="api('/api/park',{on:this.checked}).then(draw)">
-When I stop listening (paused 2 min), leave their last song as my last played</label>
-<div style="margin-top:6px">Play it for: <select id="psec" onchange="api('/api/park_secs',{secs:this.value}).then(draw)">
-<option value="0">an instant (quietest)</option><option value="1">1 second</option><option value="3">3 seconds</option>
-<option value="10">10 seconds</option><option value="31">31 seconds (counts as a real play)</option></select></div></div>
-<details><summary>Phone setup</summary><p class="s" style="margin:8px 0">Phone on the same Wi-Fi as this PC: scan this, then
-add it to your home screen (Chrome menu, Add to Home screen).</p><div id="qr"></div><p class="s" id="pu" style="margin:6px 0;word-break:break-all"></p></details>
-<details><summary>Push notifications</summary><p class="s" style="margin:8px 0">1. Install the free <b>ntfy</b> app (Play Store).<br>
-2. Tap +, subscribe to topic <code id="tp"></code> (server ntfy.sh).<br>3. Tap the bell on a friend below: you get a ping when they start listening and when they go offline.
-Tapping a notification opens the song.</p>
-<label class="s" style="display:block;margin:6px 0"><input type="checkbox" id="mom" onchange="api('/api/toggle',{key:'moments',on:this.checked}).then(draw)"> Sync moments: ping me when a friend with the bell on and I land on the same song by ourselves</label>
-<label class="s" style="display:block;margin:6px 0"><input type="checkbox" id="rec" onchange="api('/api/toggle',{key:'recap',on:this.checked}).then(draw)"> Weekly recap every Sunday from 7pm</label>
-<button class="k" onclick="api('/api/testpush',{}).then(draw)">Send test notification</button>
-<button class="k" onclick="api('/api/recap_now',{}).then(draw)">Send recap now</button></details>
+<div class="lbl">Friends</div>
 <div id="l"></div>
-<details id="statsBox" ontoggle="if(this.open){chartsAt=0;drawStats(lastS)}"><summary>Listening stats</summary><div class="s" style="margin:8px 0">
-<select id="per" onchange="statsPer=this.value;chartsAt=0;drawStats(lastS)"><option>Today</option><option>Last 7 days</option><option>All time</option></select>
-<select id="sfr" onchange="statsFr=this.value;chartsAt=0;drawStats(lastS)"></select>
-<div style="margin-top:6px" id="since"></div></div>
+<div class="lbl">More</div>
+<details id="statsBox" class="card" ontoggle="if(this.open){chartsAt=0;drawStats(lastS)}"><summary>Listening stats</summary><div class="in">
+<div class="set" style="padding-top:0"><select id="per" onchange="statsPer=this.value;chartsAt=0;drawStats(lastS)"><option>Today</option><option>Last 7 days</option><option>All time</option></select>
+<select id="sfr" onchange="statsFr=this.value;chartsAt=0;drawStats(lastS)"></select></div>
+<div class="s" id="since"></div>
 <div class="tiles" id="tiles"></div>
 <div class="ct">Listening per day (last 30 days)</div><div class="cw"><canvas id="chDay"></canvas></div>
 <div class="ct">Time together per day</div><div class="cw"><canvas id="chTog"></canvas></div>
@@ -1511,15 +1566,48 @@ Tapping a notification opens the song.</p>
 <div class="ct">Their top songs (all time)</div><ol class="top" id="tSong"></ol>
 <div class="ct">Songs you've shared most (both playing at the same time)</div><ol class="top" id="tShared"></ol>
 <div class="ct">Everyone</div><div id="stt"></div>
-<p class="s" style="margin:8px 0">Counts friends with saving on (&#128190;). A play counts after 20 seconds on a song.</p></details>
-<div class="s" style="margin:12px 16px"><button class="k" onclick="doRestart()">Restart Listen Along</button></div>
-<details><summary>Debug log</summary><pre id="ev" style="white-space:pre-wrap;font-size:12px;color:#a7a7a7"></pre></details><script>
-const K=new URLSearchParams(location.search).get('k');
-if('serviceWorker' in navigator){navigator.serviceWorker.register('/sw.js').catch(()=>{})}let qrDone=false;
-async function api(p,b){const r=await fetch(p+'?k='+K,b?{method:'POST',body:JSON.stringify(b)}:{});return r.json()}
+<p class="s">Counts friends with saving on (&#128190;). A play counts after 20 seconds on a song.</p></div></details>
+<details class="card"><summary>Listen along settings</summary><div class="in">
+<div class="set"><span>When they go offline</span><select id="off" onchange="api('/api/offline',{mode:this.value}).then(draw)">
+<option value="queue">Play their last song after mine</option><option value="now">Switch to it straight away</option></select></div>
+<div class="set"><span>Switch songs by</span><select id="sw" onchange="api('/api/switch',{method:this.value}).then(draw)">
+<option value="direct">Direct (A)</option><option value="pause">Pause, then play (B)</option><option value="queue">Queue and skip (C)</option></select></div>
+<label class="chk"><input type="checkbox" id="park" onchange="api('/api/park',{on:this.checked}).then(draw)">
+<span>When I stop listening (paused 2 min), leave their last song as my last played</span></label>
+<div class="set"><span>Play it for</span><select id="psec" onchange="api('/api/park_secs',{secs:this.value}).then(draw)">
+<option value="0">An instant (quietest)</option><option value="1">1 second</option><option value="3">3 seconds</option>
+<option value="10">10 seconds</option><option value="31">31 seconds (real play)</option></select></div></div></details>
+<details class="card"><summary>Notifications</summary><div class="in">
+<p class="s" style="margin-top:0">1. Install the free <b>ntfy</b> app (Play Store).<br>2. Tap +, subscribe to <code id="tp"></code> (server ntfy.sh).<br>
+3. Tap the bell on a friend: you get a ping when they start listening and when they go offline. Tapping it opens the song.</p>
+<label class="chk"><input type="checkbox" id="mom" onchange="api('/api/toggle',{key:'moments',on:this.checked}).then(draw)"><span>Sync moments: when a friend with the bell on and I land on the same song by ourselves</span></label>
+<label class="chk"><input type="checkbox" id="rec" onchange="api('/api/toggle',{key:'recap',on:this.checked}).then(draw)"><span>Weekly recap every Sunday from 7pm</span></label>
+<div class="btns"><button onclick="api('/api/testpush',{}).then(draw)">Send test notification</button>
+<button onclick="api('/api/recap_now',{}).then(draw)">Send recap now</button></div></div></details>
+<details class="card"><summary>Other devices</summary><div class="in"><p class="s" style="margin-top:0">On the same Wi-Fi as the computer running Listen Along: scan this, then add it to your home screen.</p>
+<div id="qr"></div><p class="s" id="pu" style="word-break:break-all"></p></div></details>
+<details class="card"><summary>Debug log</summary><div class="in"><pre id="ev"></pre></div></details>
+<footer><button onclick="doRestart()">Restart Listen Along</button></footer>
+<script>
+const SHELL=!!window.LA_SHELL;const BASE=SHELL?'http://127.0.0.1:8777':'';
+const _u=new URLSearchParams(location.search),_h=new URLSearchParams(location.hash.slice(1));
+let K=_u.get('k')||_h.get('k')||(()=>{try{return localStorage.getItem('la_key')}catch(e){return null}})();
+try{if(K)localStorage.setItem('la_key',K)}catch(e){}
+if(SHELL&&_h.get('k')&&history.replaceState)history.replaceState(null,'',location.pathname);
+if('serviceWorker' in navigator){navigator.serviceWorker.register('sw.js').catch(()=>{})}let qrDone=false;
+async function api(p,b){const r=await fetch(BASE+p+'?k='+encodeURIComponent(K||''),b?{method:'POST',body:JSON.stringify(b)}:{});
+ if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}
+const START_URL='intent:#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;package=com.termux;end';
+function setDown(on,why){const pill=document.getElementById('pill'),d=document.getElementById('down');
+ if(!on){d.innerHTML='';return}
+ pill.className='pill off';pill.innerHTML='<span class="dot"></span>Not running';
+ if(SHELL&&!K){d.innerHTML=`<div class="banner bad"><b>Not paired yet</b><p class="s">Open Listen Along once from your Termux shortcut, then tap <b>Open as app</b> on that page. That links this app to it.</p></div>`;return}
+ d.innerHTML=`<div class="banner bad"><b>Listen Along isn't running</b><p class="s">Start it in Termux, then come back: this page reconnects by itself.</p>
+ <a href="${START_URL}"><button class="g wide">Start Listen Along (opens Termux)</button></a>
+ <p class="s">Or tap your ListenAlong Termux shortcut. If this keeps happening, set Termux's battery use to Unrestricted.</p></div>`}
 function ago(ms){const m=Math.round((Date.now()-ms)/60000);return m<1?'now':m<60?m+'m ago':Math.round(m/60)+'h ago'}
 let statsPer='Today',lastS=null,statsFr=null,chartsAt=0,charts={};
-const C={you:'#338ced',them:'#e76624',same:'#00a888',diff:'#d28e05',grid:'#2c2c2c',txt:'#a7a7a7',surf:'#1e1e1e'};
+const C={you:'#338ced',them:'#e76624',same:'#00a888',diff:'#d28e05',grid:'#2a313c',txt:'#8b949e',surf:'#161b22'};
 function hm(sec){sec=Math.round(sec||0);const h=Math.floor(sec/3600),m=Math.round((sec%3600)/60);return h?`${h}h ${m}m`:`${m}m`}
 function mins(x){return Math.round((x||0)/6)/10}
 function tile(v,k){return `<div class="tile"><div class="tv">${v}</div><div class="tk">${k}</div></div>`}
@@ -1577,9 +1665,13 @@ async function doRestart(){if(!confirm('Restart Listen Along?'))return;
  if(r.msg==='restarting'){for(let i=0;i<40;i++){await new Promise(x=>setTimeout(x,1500));try{await api('/api/state');location.reload();return}catch(e){}}}}
 function drawExtras(s){
  document.getElementById('ver').textContent='v'+s.version;
+ const shl=document.getElementById('shellLink');let hide=false;try{hide=localStorage.getItem('la_hide_app')==='1'}catch(e){}
+ shl.innerHTML=(!SHELL&&s.shell_url&&location.hostname==='127.0.0.1'&&!hide)?`<div class="banner"><b>Use it as an app</b><p class="s">Opens in its own window, separate from your browser tabs.</p>
+ <div class="btns"><a href="${s.shell_url}#k=${encodeURIComponent(K)}"><button class="g">Open as app</button></a><button onclick="try{localStorage.setItem('la_hide_app','1')}catch(e){};draw()">Hide</button></div></div>`:'';
  document.getElementById('mom').checked=!!s.moments;document.getElementById('rec').checked=!!s.recap;
  const stale=s.alive_s>60;
- document.getElementById('health').innerHTML=`<span style="color:${stale?'#e22134':'#a7a7a7'}">${stale?'&#9888; ':''}Checked Spotify ${agoS(s.alive_s)} ago &middot; running ${agoS(s.uptime_s)}${stale?' (the phone may be asleep or offline)':''}</span>`;
+ const pill=document.getElementById('pill');
+ pill.className='pill '+(stale?'stale':'ok');pill.innerHTML=`<span class="dot"></span>${stale?'Stale: ':''}checked ${agoS(s.alive_s)} ago`;
  if(!updating)document.getElementById('upd').innerHTML=s.update?`<div class="banner">Update <b>v${esc(s.update.version)}</b> is in your Downloads. <button class="g" onclick="doUpdate()">Install update</button></div>`:'';
  document.getElementById('wn').innerHTML=(s.seen_version!==s.version)?`<div class="banner"><b>New in v${esc(s.version)}</b><ul>${(s.whats_new||[]).map(x=>'<li>'+esc(x)+'</li>').join('')}</ul><button class="g" onclick="api('/api/seen',{}).then(draw)">Got it</button></div>`:'';
  const y=s.you;let yb='';
@@ -1589,7 +1681,8 @@ function drawExtras(s){
   const ck=y.check;let cl='';
   if(ck){const tag=ck.ok?'<span style="color:#1db954">&#10003; matches</span>':(ck.away?(ck.their_playing?'<span style="color:#a7a7a7">they&#39;re still listening: will match their final song once they stop</span>':'<span style="color:#d28e05">&#10007; doesn&#39;t match yet (fixing it)</span>'):'<span style="color:#a7a7a7">will match once you stop for 2 min</span>');
    cl=`<div class="x" style="margin-top:8px">Last played check: ${tag}<br>Yours: ${esc(ck.mine)} &middot; ${esc(ck.friend)}'s ${ck.their_playing?'current':'last'}: ${esc(ck.their)}</div>`}
-  yb=`<div class="you"><div class="n">You${badge}</div><div class="t">${esc(y.title)}</div><div class="a">${esc(y.artist||'')}</div>${cl}</div>`}
+  const lk=y.last_known?`<div class="x">Last song seen ${agoS(y.last_known_ago)} ago (Spotify is idle)</div>`:'';
+  yb=`<div class="you"><div class="n">You${badge}</div><div class="t">${esc(y.title)}</div>${lk}<div class="a">${esc(y.artist||'')}</div>${cl}</div>`}
  document.getElementById('you').innerHTML=yb;
  const sh=((s.stats||{}).top||{})[statsFr]||{};
  document.getElementById('tShared').innerHTML=(sh.shared||[]).map(([t,a,sec])=>`<li>${esc(t)} <span class="d">&middot; ${esc(a)} &middot; ${hm(sec)}</span></li>`).join('')||'<li class="d">Nothing yet</li>';
@@ -1597,7 +1690,8 @@ function drawExtras(s){
 function ctxLine(c){if(!c)return '';const n=c.name?': '+esc(c.name):'';
 return `<div class="x">${esc(c.kind)}${n}${c.url?` <a href="${c.url}" onclick="event.preventDefault();api('/api/open',{url:'${c.url}'}).then(draw)">Open</a>`:''}</div>`}
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
-async function draw(){let s;try{s=await api('/api/state')}catch(e){document.getElementById('st').textContent='Lost connection to the PC';return}
+async function draw(){let s;try{s=await api('/api/state')}catch(e){setDown(true,e);return}
+setDown(false);
 document.getElementById('st').textContent=s.status+'  ('+s.player+' playback)';
 document.getElementById('er').textContent=s.error||'';
 document.getElementById('ev').textContent=(s.events||[]).slice().reverse().join('\\n')||'Nothing yet';lastS=s;drawStats(s);document.getElementById('off').value=s.offline;document.getElementById('sw').value=s.switch;document.getElementById('park').checked=s.park;document.getElementById('psec').value=String(s.park_secs||0);document.getElementById('tp').textContent=s.topic;drawExtras(s);
@@ -1606,11 +1700,11 @@ if(!qrDone&&s.phone_url){document.getElementById('pu').textContent=s.phone_url;
 if(!s.phone_url)document.getElementById('pu').textContent='Phone access is off (started with --local or no Wi-Fi found).';
 document.getElementById('l').innerHTML=s.friends.map(f=>{const on=f.id===s.following,nt=s.notify.includes(f.id),sv=!(s.save_off||[]).includes(f.id),pl=(s.playlists||{})[f.id];
 return `<div class="c ${on?'on':''} ${f.is_playing?'p':''}"><div class="n"><span class="dot"></span>${esc(f.name)}
-<span class="d">${f.is_playing?'':' . '+ago(f.timestamp)}</span></div><div class="t">${esc(f.title)}</div>
-<div class="a">${esc(f.artist)}</div>${ctxLine(f.context)}${pl?`<div class="x">Their songs: <a href="https://open.spotify.com/playlist/${pl}" onclick="event.preventDefault();api('/api/open',{url:'https://open.spotify.com/playlist/${pl}'}).then(draw)">Open playlist</a></div>`:''}<button class="g" onclick="api('/api/play',{id:'${f.id}'}).then(draw)">Play</button>
+<span class="d">${f.is_playing?'listening now':'&middot; '+ago(f.timestamp)}</span></div><div class="t">${esc(f.title)}</div>
+<div class="a">${esc(f.artist)}</div>${ctxLine(f.context)}${pl?`<div class="x">Their songs: <a href="https://open.spotify.com/playlist/${pl}" onclick="event.preventDefault();api('/api/open',{url:'https://open.spotify.com/playlist/${pl}'}).then(draw)">Open playlist</a></div>`:''}<div class="btns"><button onclick="api('/api/play',{id:'${f.id}'}).then(draw)">Play</button>
 <button class="${on?'g':'k'}" onclick="api('/api/follow',{id:${on?'null':`'${f.id}'`}}).then(draw)">${on?'Listening along':'Listen along'}</button>
 <button class="${sv?'g':'k'}" title="Save every song they play to a playlist" onclick="api('/api/save',{id:'${f.id}',on:${!sv}}).then(draw)">${sv?'&#128190; Saving':'&#128190; Off'}</button>
-<button class="${nt?'g':'k'}" title="Push notification when they start listening" onclick="api('/api/notify',{id:'${f.id}',on:${!nt}}).then(draw)">${nt?'&#128276; On':'&#128277;'}</button></div>`}).join('')||'<p class="s">No friend activity yet.</p>'}
+<button class="${nt?'g':'k'}" title="Push notification when they start listening" onclick="api('/api/notify',{id:'${f.id}',on:${!nt}}).then(draw)">${nt?'&#128276; On':'&#128277;'}</button></div></div>`}).join('')||'<p class="s">No friend activity yet.</p>'}
 draw();setInterval(draw,3000)</script></body></html>"""
 
 
@@ -1632,9 +1726,26 @@ def open_in_spotify(url, engine):
 
 def make_handler(engine, key):
     class H(BaseHTTPRequestHandler):
+        def _cors(self):
+            """Let the GitHub Pages app page talk to this server (it still needs the key)."""
+            origin = self.headers.get("Origin") or ""
+            if (origin.startswith("https://") and origin.endswith(".github.io")) or \
+                    (origin and SHELL_URL.startswith(origin + "/")):
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Vary", "Origin")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type")
+                self.send_header("Access-Control-Allow-Private-Network", "true")
+
+        def do_OPTIONS(self):
+            self.send_response(204)
+            self._cors()
+            self.end_headers()
+
         def _ok(self, body, ctype="application/json"):
             data = body if isinstance(body, bytes) else body.encode() if isinstance(body, str) else json.dumps(body).encode()
             self.send_response(200)
+            self._cors()
             self.send_header("Content-Type", ctype if ctype.startswith("image/") else ctype + "; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
@@ -1643,7 +1754,7 @@ def make_handler(engine, key):
         def _authed(self):
             q = parse_qs(urlparse(self.path).query)
             if q.get("k", [""])[0] != key:
-                self.send_response(403); self.end_headers()
+                self.send_response(403); self._cors(); self.end_headers()
                 self.wfile.write(b"Wrong or missing key. Use the link printed in the terminal.")
                 return False
             return True

@@ -60,3 +60,16 @@ Download the new `listen_along.py` into your Downloads folder. The page shows **
 
 ## Licence
 GPL-3.0-or-later, the same as spotify_monitor, which this builds on. Not affiliated with or endorsed by Spotify.
+
+## Install it as an app (phone)
+
+Firefox and Chrome only install a page as a standalone app over HTTPS, so the app page is hosted on GitHub Pages
+(`docs/`, built by `python make_shell.py`). It only shows the page: all data stays on your phone, and the page talks
+to Listen Along running locally at `http://127.0.0.1:8777` using your private key.
+
+1. Start Listen Along in Termux and open its page from your shortcut.
+2. Tap **Open as app**. This opens the hosted page and pairs it with your key.
+3. In the browser menu, choose **Install** / **Add to Home screen**.
+
+If you fork this project, enable Pages (Settings > Pages > Branch `main`, folder `/docs`) and change `SHELL_URL`
+in `listen_along.py`.
