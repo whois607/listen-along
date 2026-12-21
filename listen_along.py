@@ -54,8 +54,10 @@ from spotify_sidebar import Account, SpotifyError, http, load_client_id  # noqa:
 spotify_sidebar.SCOPES_ME = ("user-read-playback-state user-modify-playback-state user-read-currently-playing "
                              "playlist-read-private playlist-modify-private playlist-modify-public")
 
-VERSION = "2.1.1"
+VERSION = "2.2.0"
 WHATS_NEW = [
+    "Pin friends: tap the pin in the top right of a friend's card to keep them at the top.",
+    "Single songs now say 'Single song' instead of a long Spotify code.",
     "Fix: when your friend goes offline, their last song is queued or played once only. After that you can "
     "play anything (like your Liked Songs) without it coming back between songs, until they listen again.",
     "If your friend pauses at the end of a song, you pause with them; if they don't come back within 90s, "
@@ -171,10 +173,15 @@ class Feed:
                                 "ok": False, "at": time.time()}
         return self.tracks[uri]
 
-    def context_info(self, ctx, friend_uri, info, tok=None):
+    def context_info(self, ctx, friend_uri, info, tok=None, track_uri=None):
         """What they're playing from: {"kind", "name", "url"} (url only if you can open it too)."""
         if not ctx:
             return None
+        if ":track:" in ctx:   # no playlist or album behind it: they picked one song (or its radio)
+            same = ctx.rsplit(":", 1)[-1] == str(track_uri or "").rsplit(":", 1)[-1]
+            radio = ctx.startswith("spotify:station:")
+            return {"kind": "Song radio" if radio else "Single song" if same or not track_uri
+                    else "Started from a single song", "name": "", "url": None, "ok": True, "at": time.time()}
         if not hasattr(self, "contexts"):
             self.contexts = {}
         key = (ctx, friend_uri)
@@ -231,7 +238,10 @@ class Feed:
             elif ctx.endswith(":collection"):
                 out.update(kind="Their Liked Songs")
             else:
-                out.update(kind="Playing from", name=ctx)
+                # Anything else: a plain label, never a raw Spotify address
+                kinds = {"show": "Podcast", "episode": "Podcast episode", "station": "Radio", "search": "Spotify search"}
+                self.contexts[key] = out = dict(out, kind=kinds[kind_word]) if kind_word in kinds else None
+                return out
         except Exception:
             out.update(ok=False)
         self.contexts[key] = out
@@ -260,7 +270,7 @@ class Feed:
                 "uri": t["uri"], "title": info["title"], "artist": info["artist"],
                 "duration_ms": info["duration_ms"],
                 "context_uri": (t.get("context") or {}).get("uri") or None,
-                "context": self.context_info((t.get("context") or {}).get("uri") or None, u["uri"], info, tok),
+                "context": self.context_info((t.get("context") or {}).get("uri") or None, u["uri"], info, tok, t.get("uri")),
                 "is_playing": bool(f.get("isPlaying")),
                 "timestamp": f.get("timestamp", 0)}
         return out
@@ -596,7 +606,7 @@ class Settings:
     """Remembers your choices between restarts."""
     def __init__(self):
         self.data = {"follow": None, "notify": [], "offline": "queue", "park": True, "last_follow": None, "park_secs": 0,
-                     "moments": True, "recap": True, "recap_sent": None, "my_last": None, "save_off": [], "playlists": {}, "switch": "direct",
+                     "moments": True, "recap": True, "recap_sent": None, "my_last": None, "save_off": [], "pins": [], "playlists": {}, "switch": "direct",
                      "ntfy_topic": "listen-along-" + secrets.token_hex(6)}
         loaded = load_json(SETTINGS_FILE, {})
         self.data.update(loaded)
@@ -679,6 +689,9 @@ class Engine:
     def set_notify(self, fid, on):
         ids = [x for x in self.settings["notify"] if x != fid] + ([fid] if on else [])
         self.settings.set("notify", ids)
+
+    def set_pin(self, fid, on):
+        self.settings.set("pins", [x for x in self.settings["pins"] if x != fid] + ([fid] if on else []))
 
     # ---------- Saving each friend's songs to a playlist on your account ----------
     SAVE_AFTER = 20   # seconds a song must play (skipped songs don't get saved)
@@ -1502,8 +1515,8 @@ class Engine:
 
     def snapshot(self):
         with self.lock:
-            fl = sorted(self.friends.values(), key=lambda x: (not x["is_playing"], -x["timestamp"]))
-            return {"friends": fl, "following": self.follow["id"], "status": self.status,
+            fl = sorted(self.friends.values(), key=lambda x: (x["id"] not in self.settings["pins"], not x["is_playing"], -x["timestamp"]))
+            return {"friends": fl, "pins": self.settings["pins"], "following": self.follow["id"], "status": self.status,
                     "error": self.error, "player": ("Spotify app" if self.player.mode == "desktop" else self.player.mode),
                     "notify": self.settings["notify"], "offline": self.settings["offline"], "park": self.settings["park"], "park_secs": self.settings["park_secs"],
                     "version": VERSION, "whats_new": WHATS_NEW, "shell_url": SHELL_URL,
@@ -1542,6 +1555,10 @@ h1{font-size:19px;margin:0;letter-spacing:.3px}h1 small{color:var(--dim);font-we
 .c,.you,.banner{padding:14px}
 .c.on{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
 .n{font-weight:650;font-size:15.5px;display:flex;align-items:center;gap:7px;flex-wrap:wrap}.d{color:var(--dim);font-weight:400;font-size:13px}
+.c{position:relative}.c .n{padding-right:40px}
+.pin{position:absolute;top:2px;right:2px;width:44px;height:44px;padding:0;border:0;display:grid;place-items:center;color:var(--dim)}
+.pin svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}
+.pin.on{color:var(--accent)}.pin.on svg{fill:currentColor}
 .t{margin:8px 0 0;font-size:17px;font-weight:600;line-height:1.3}.a{color:var(--dim);font-size:13.5px}
 .x{color:var(--dim);font-size:12.5px;margin-top:6px}.x a{color:var(--accent);font-weight:600;margin-left:6px;text-decoration:none}
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#484f58;flex:0 0 auto}
@@ -1731,9 +1748,9 @@ document.getElementById('ev').textContent=(s.events||[]).slice().reverse().join(
 if(!qrDone&&s.phone_url){document.getElementById('pu').textContent=s.phone_url;
  if(window.QRCode){new QRCode(document.getElementById('qr'),{text:s.phone_url,width:180,height:180})}qrDone=true}
 if(!s.phone_url)document.getElementById('pu').textContent='Phone access is off (started with --local or no Wi-Fi found).';
-document.getElementById('l').innerHTML=s.friends.map(f=>{const on=f.id===s.following,nt=s.notify.includes(f.id),sv=!(s.save_off||[]).includes(f.id),pl=(s.playlists||{})[f.id];
+document.getElementById('l').innerHTML=s.friends.map(f=>{const on=f.id===s.following,nt=s.notify.includes(f.id),sv=!(s.save_off||[]).includes(f.id),pl=(s.playlists||{})[f.id],pn=(s.pins||[]).includes(f.id);
 return `<div class="c ${on?'on':''} ${f.is_playing?'p':''}"><div class="n"><span class="dot"></span>${esc(f.name)}
-<span class="d">${f.is_playing?'listening now':'&middot; '+ago(f.timestamp)}</span></div><div class="t">${esc(f.title)}</div>
+<span class="d">${f.is_playing?'listening now':'&middot; '+ago(f.timestamp)}</span></div>${s.pins?`<button class="pin ${pn?'on':''}" aria-pressed="${pn}" aria-label="${pn?'Unpin':'Pin to top'}" title="${pn?'Unpin':'Pin to top'}" onclick="api('/api/pin',{id:'${f.id}',on:${!pn}}).then(draw)"><svg viewBox="0 0 24 24"><path d="M8.5 3h7l-1 6.5 3.5 3.5v2H6v-2l3.5-3.5zM12 15v6"/></svg></button>`:''}<div class="t">${esc(f.title)}</div>
 <div class="a">${esc(f.artist)}</div>${ctxLine(f.context)}${pl?`<div class="x">Their songs: <a href="https://open.spotify.com/playlist/${pl}" onclick="event.preventDefault();api('/api/open',{url:'https://open.spotify.com/playlist/${pl}'}).then(draw)">Open playlist</a></div>`:''}<div class="btns"><button onclick="api('/api/play',{id:'${f.id}'}).then(draw)">Play</button>
 <button class="${on?'g':'k'}" onclick="api('/api/follow',{id:${on?'null':`'${f.id}'`}}).then(draw)">${on?'Listening along':'Listen along'}</button>
 <button class="${sv?'g':'k'}" title="Save every song they play to a playlist" onclick="api('/api/save',{id:'${f.id}',on:${!sv}}).then(draw)">${sv?'&#128190; Saving':'&#128190; Off'}</button>
@@ -1830,6 +1847,8 @@ def make_handler(engine, key):
                 engine.set_follow(body.get("id"))
             elif p == "/api/notify" and body.get("id"):
                 engine.set_notify(body["id"], bool(body.get("on")))
+            elif p == "/api/pin" and body.get("id"):
+                engine.set_pin(body["id"], bool(body.get("on")))
             elif p == "/api/save" and body.get("id"):
                 engine.set_save(body["id"], bool(body.get("on")))
             elif p == "/api/switch":
