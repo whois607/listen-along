@@ -24,6 +24,7 @@ Options:
 import json
 import os
 import platform
+import re
 import secrets
 import socket
 import sys
@@ -54,8 +55,10 @@ from spotify_sidebar import Account, SpotifyError, http, load_client_id  # noqa:
 spotify_sidebar.SCOPES_ME = ("user-read-playback-state user-modify-playback-state user-read-currently-playing "
                              "playlist-read-private playlist-modify-private playlist-modify-public")
 
-VERSION = "2.3.0"
+VERSION = "2.4.0"
 WHATS_NEW = [
+    "Friend profiles: tap a friend's name to see their last played songs, what they played them from, and their "
+    "public playlists. New playlists get a New badge until you tick them off.",
     'New chart in Listening stats: what everyone plays from (playlists, albums, single songs, Spotify mixes, Liked Songs), compared side by side. It fills in from now on.',
     "Pin friends: tap the pin in the top right of a friend's card to keep them at the top.",
     "Single songs now say 'Single song' instead of a long Spotify code.",
@@ -106,6 +109,32 @@ class Feed:
 
     def token(self):
         return sm.spotify_get_access_token_from_sp_dc(self.cookie)
+
+    def public_playlists(self, friend_uri):
+        """Playlists shown on a friend's public Spotify profile (their own, and other people's they saved)."""
+        from urllib.parse import quote
+        tok = self.token()
+        headers = {"Authorization": f"Bearer {tok}", "User-Agent": sm.USER_AGENT}
+        if getattr(sm, "SP_CACHED_CLIENT_ID", None):
+            headers["Client-Id"] = sm.SP_CACHED_CLIENT_ID
+        for limit in (200, 50):   # 50 is known to work; ask for more first
+            r = sm.SESSION.get("https://spclient.wg.spotify.com/user-profile-view/v3/profile/"
+                               + quote(friend_uri.split(":")[-1], safe=""),
+                               params={"playlist_limit": limit, "artist_limit": 0, "episode_limit": 0,
+                                       "market": "from_token"},
+                               headers=headers, timeout=15, allow_redirects=False)
+            if r.status_code != 400:
+                break
+        r.raise_for_status()
+        out = []
+        for x in r.json().get("public_playlists") or []:
+            uri = x.get("uri") or ""
+            if not re.fullmatch(r"spotify:playlist:[A-Za-z0-9]+", uri):
+                continue
+            own = x.get("owner_uri") == friend_uri
+            out.append({"uri": uri, "name": x.get("name") or "Untitled playlist", "own": own,
+                        "by": "" if own else (x.get("owner_name") or "")})
+        return out
 
     def _refresh_names(self, tok):
         if time.time() - self.names_at < 600:
@@ -590,7 +619,7 @@ class Settings:
     """Remembers your choices between restarts."""
     def __init__(self):
         self.data = {"follow": None, "notify": [], "offline": "queue", "park": True, "last_follow": None, "park_secs": 0,
-                     "moments": True, "recap": True, "recap_sent": None, "my_last": None, "save_off": [], "pins": [], "playlists": {}, "switch": "direct",
+                     "moments": True, "recap": True, "recap_sent": None, "my_last": None, "save_off": [], "pins": [], "pl_seen": {}, "playlists": {}, "switch": "direct",
                      "ntfy_topic": "listen-along-" + secrets.token_hex(6)}
         loaded = load_json(SETTINGS_FILE, {})
         self.data.update(loaded)
@@ -677,6 +706,63 @@ class Engine:
 
     def set_pin(self, fid, on):
         self.settings.set("pins", [x for x in self.settings["pins"] if x != fid] + ([fid] if on else []))
+
+    # ---------- Friend profile: what they played lately and their public playlists ----------
+    RECENT_SONGS, RECENT_SOURCES = 30, 10
+
+    def _remember_recent(self, fid, fr):
+        """Newest first, no repeats, no times: just what they've been into."""
+        rec = self.stats.setdefault("recent", {}).setdefault(fid, {"songs": self._recent_from_days(fid), "from": []})
+        rec["songs"] = ([[fr["uri"], fr["title"], fr["artist"]]] +
+                        [x for x in rec["songs"] if x[0] != fr["uri"]])[:self.RECENT_SONGS]
+        c, uri = fr.get("context"), fr.get("context_uri")
+        if c and uri and source_type(uri, c) in ("album", "playlist", "mix", "liked") and ":track:" not in uri:
+            rec["from"] = ([[uri, c["kind"], c.get("name") or "", c.get("url")]] +
+                           [x for x in rec["from"] if x[0] != uri])[:self.RECENT_SOURCES]
+
+    def _recent_from_days(self, fid):
+        """Fill the list from the daily play counts recorded before this feature existed."""
+        out = []
+        for day in sorted(self.stats.get("days", {}), reverse=True):
+            songs = self.stats["days"][day].get("friends", {}).get(fid, {}).get("songs", {})
+            for uri, v in reversed(list(songs.items())):
+                if all(uri != x[0] for x in out):
+                    out.append([uri, v[0], v[1]])
+            if len(out) >= self.RECENT_SONGS:
+                break
+        return out[:self.RECENT_SONGS]
+
+    def profile(self, fid):
+        """Their Spotify profile is only looked up when you open it, never in the background."""
+        fr = self.friends.get(fid)
+        if not fr:
+            return {"ok": False, "msg": "That friend isn't in your friend list right now."}
+        rec = self.stats.get("recent", {}).get(fid) or {"songs": self._recent_from_days(fid), "from": []}
+        out = {"ok": True, "id": fid, "name": fr["name"], "songs": rec["songs"], "from": rec["from"],
+               "saving": fid not in self.settings["save_off"], "playlists": None, "msg": ""}
+        cache = self.__dict__.setdefault("_profiles", {})
+        try:
+            hit = cache.get(fid)
+            if not hit or time.time() - hit[0] > 60:
+                hit = cache[fid] = (time.time(), self.feed.public_playlists(fid))
+            pls = hit[1]
+        except Exception as e:
+            self.log_err(f"loading {fr['name']}'s public playlists", e)
+            out["msg"] = "Couldn't load their public playlists. Details are in the debug log."
+            return out
+        seen = self.settings["pl_seen"].get(fid)
+        if seen is None and pls:   # first look: remember what's there, so only later additions count as new
+            seen = [x["uri"] for x in pls]
+            self.settings.set("pl_seen", {**self.settings["pl_seen"], fid: seen})
+            out["first"] = True
+        known = set(seen or [])
+        out["playlists"] = sorted((dict(x, new=x["uri"] not in known) for x in pls), key=lambda x: not x["new"])
+        return out
+
+    def tick_playlists(self, fid, uris):
+        ok = [u for u in uris if isinstance(u, str) and re.fullmatch(r"spotify:playlist:[A-Za-z0-9]+", u)][:500]
+        seen = self.settings["pl_seen"].get(fid) or []
+        self.settings.set("pl_seen", {**self.settings["pl_seen"], fid: seen + [u for u in ok if u not in seen]})
 
     # ---------- Saving each friend's songs to a playlist on your account ----------
     SAVE_AFTER = 20   # seconds a song must play (skipped songs don't get saved)
@@ -829,6 +915,7 @@ class Engine:
                     dsongs = e.setdefault("songs", {})
                     drec = dsongs.setdefault(fr["uri"], [fr["title"], fr["artist"], 0])
                     drec[2] += 1
+                    self._remember_recent(fid, fr)
         if now_t - self._stat_saved > 60:
             self._stat_saved = now_t
             try:
@@ -1511,7 +1598,7 @@ class Engine:
     def snapshot(self):
         with self.lock:
             fl = sorted(self.friends.values(), key=lambda x: (x["id"] not in self.settings["pins"], not x["is_playing"], -x["timestamp"]))
-            return {"friends": fl, "pins": self.settings["pins"], "following": self.follow["id"], "status": self.status,
+            return {"friends": fl, "pins": self.settings["pins"], "profiles": True, "following": self.follow["id"], "status": self.status,
                     "error": self.error, "player": ("Spotify app" if self.player.mode == "desktop" else self.player.mode),
                     "notify": self.settings["notify"], "offline": self.settings["offline"], "park": self.settings["park"], "park_secs": self.settings["park_secs"],
                     "version": VERSION, "whats_new": WHATS_NEW, "shell_url": SHELL_URL,
@@ -1553,6 +1640,13 @@ h1{font-size:19px;margin:0;letter-spacing:.3px}h1 small{color:var(--dim);font-we
 .lg{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12.5px;color:var(--dim);margin:6px 0 2px}.lg i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px}
 .sr{margin:14px 0}.sr .h{display:flex;justify-content:space-between;gap:10px;font-size:14px;font-weight:600}.sr .h span{color:var(--dim);font-weight:400;white-space:nowrap}
 .sb{display:flex;gap:2px;height:14px;margin:6px 0;border-radius:4px;overflow:hidden}.sb i{min-width:2px}.sr .v{font-size:12.5px;color:var(--dim)}
+.nm{background:none;border:0;border-radius:6px;padding:8px 0;margin:-8px 0;font:inherit;text-align:left;color:inherit}.nm::after{content:"\\203A";color:var(--dim);margin-left:7px;font-weight:400}
+dialog{color:var(--text);background:var(--panel);border:1px solid var(--line);border-bottom:0;border-radius:16px 16px 0 0;padding:0 16px 24px;margin:auto auto 0;width:100%;max-width:520px;max-height:88vh;overflow:auto;overscroll-behavior:contain}
+dialog::backdrop{background:rgba(1,4,9,.65)}@media(min-width:640px){dialog{margin:auto;border-bottom:1px solid var(--line);border-radius:16px}}
+.ph{position:sticky;top:0;background:var(--panel);display:flex;justify-content:space-between;align-items:center;padding:14px 0 8px;font-size:18px;font-weight:650;z-index:1}
+.pr{display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--line)}.pr:last-child{border:0}
+.pr>a,.pr>div{flex:1;min-width:0;padding:10px 0;color:inherit;text-decoration:none;font-size:14.5px;overflow-wrap:anywhere}.pr small{display:block;color:var(--dim);font-size:12.5px;margin-top:2px}
+.pr .badge{margin-left:6px}.tk1{width:44px;height:44px;padding:0;flex:none;color:var(--accent);font-size:17px}
 .c{position:relative}.c .n{padding-right:40px}
 .pin{position:absolute;top:2px;right:2px;width:44px;height:44px;padding:0;border:0;display:grid;place-items:center;color:var(--dim)}
 .pin svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}
@@ -1601,6 +1695,7 @@ footer{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0 6px}
 <div id="you"></div>
 <div class="lbl">Friends</div>
 <div id="l"></div>
+<dialog id="prof" aria-label="Friend profile"><div id="profIn"></div></dialog>
 <div class="lbl">More</div>
 <details id="statsBox" class="card" ontoggle="if(this.open){chartsAt=0;drawStats(lastS)}"><summary>Listening stats</summary><div class="in">
 <div class="set" style="padding-top:0"><select id="per" onchange="statsPer=this.value;chartsAt=0;drawStats(lastS)"><option>Today</option><option>Last 7 days</option><option>All time</option></select>
@@ -1746,6 +1841,39 @@ function drawExtras(s){
  const sh=((s.stats||{}).top||{})[statsFr]||{};
  document.getElementById('tShared').innerHTML=(sh.shared||[]).map(([t,a,sec])=>`<li>${esc(t)} <span class="d">&middot; ${esc(a)} &middot; ${hm(sec)}</span></li>`).join('')||'<li class="d">Nothing yet</li>';
 }
+let profD=null,profId=null;
+const dlg=document.getElementById('prof');
+function link(uri){const a=uri.split(':');return 'https://open.spotify.com/'+a[1]+'/'+a[2]}
+function pRow(title,sub,url,extra,after){const t=`${esc(title)}${extra||''}${sub?`<small>${esc(sub)}</small>`:''}`;
+ return `<div class="pr">${url?`<a href="${esc(url)}" data-open>${t}</a>`:`<div>${t}</div>`}${after||''}</div>`}
+function drawProf(){const d=profD,b=document.getElementById('profIn');
+ const head=n=>`<div class="ph"><span>${esc(n)}</span><button onclick="closeProf()">Close</button></div>`;
+ if(!d){b.innerHTML=head('Loading...')+'<p class="s">Getting their profile...</p>';return}
+ if(!d.ok){b.innerHTML=head('Profile')+`<p class="s">${esc(d.msg)}</p>`;return}
+ const none=t=>`<p class="s">${t}</p>`,pl=d.playlists||[],nw=pl.filter(x=>x.new);
+ const row=x=>pRow(x.name,x.by?'by '+x.by:'',link(x.uri),x.new?'<span class="badge g">New</span>':'',x.new?`<button class="tk1" data-tick="${esc(x.uri)}" aria-label="Tick off as seen" title="Tick off as seen">&#10003;</button>`:'');
+ const list=(t,a)=>a.length?`<div class="ct">${t} (${a.length})</div>`+a.map(row).join(''):'';
+ b.innerHTML=head(d.name)+`<div class="ct">Last played songs</div>`
+ +(d.songs.slice(0,profAll?30:8).map(([u,t,a])=>pRow(t,a,link(u))).join('')||none(d.saving?'Nothing yet. Songs show here after they play for 20 seconds.':'Saving is off for this friend, so songs are not recorded.'))
+ +(d.songs.length>8&&!profAll?'<div class="btns"><button onclick="profAll=true;drawProf()">Show more</button></div>':'')
+ +`<div class="ct">Last played from</div>`+(d.from.map(([u,k,n,url])=>pRow(n||k,n?k:'',url)).join('')||none('Nothing yet. This fills in from now on.'))
+ +(d.msg?`<div class="ct">Public playlists</div>`+none(esc(d.msg)):!pl.length?`<div class="ct">Public playlists</div>`+none('No playlists on their public profile.'):
+  (nw.length>1?`<div class="btns"><button class="g" onclick="tick(profD.playlists.filter(x=>x.new).map(x=>x.uri))">&#10003; Tick off all ${nw.length} new</button></div>`:'')
+  +list('Playlists they made',pl.filter(x=>x.own))+list('Playlists they saved',pl.filter(x=>!x.own))
+  +(d.first?none('Any playlists they add after today will be marked New here.'):''))}
+let profAll=false;
+async function openProf(id){profId=id;profD=null;profAll=false;drawProf();if(!dlg.open){dlg.showModal();history.pushState({prof:1},'')}
+ let r;try{r=await api('/api/profile',{id})}catch(e){r={ok:false,msg:'Could not reach Listen Along. Is it running?'}}
+ if(profId===id&&dlg.open){profD=r;drawProf()}}
+function closeProf(){if(history.state&&history.state.prof)history.back();else dlg.close()}
+addEventListener('popstate',()=>{if(dlg.open)dlg.close()});
+dlg.addEventListener('cancel',e=>{e.preventDefault();closeProf()});
+dlg.addEventListener('click',e=>{if(e.target===dlg){closeProf();return}
+ const a=e.target.closest('[data-open]'),t=e.target.closest('[data-tick]');
+ if(a){e.preventDefault();api('/api/open',{url:a.href})}
+ if(t)tick([t.dataset.tick])});
+async function tick(uris){try{await api('/api/tick',{id:profId,uris})}catch(e){return}
+ profD.playlists.forEach(x=>{if(uris.includes(x.uri))x.new=false});drawProf()}
 function ctxLine(c){if(!c)return '';const n=c.name?': '+esc(c.name):'';
 return `<div class="x">${esc(c.kind)}${n}${c.url?` <a href="${c.url}" onclick="event.preventDefault();api('/api/open',{url:'${c.url}'}).then(draw)">Open</a>`:''}</div>`}
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
@@ -1758,7 +1886,7 @@ if(!qrDone&&s.phone_url){document.getElementById('pu').textContent=s.phone_url;
  if(window.QRCode){new QRCode(document.getElementById('qr'),{text:s.phone_url,width:180,height:180})}qrDone=true}
 if(!s.phone_url)document.getElementById('pu').textContent='Phone access is off (started with --local or no Wi-Fi found).';
 document.getElementById('l').innerHTML=s.friends.map(f=>{const on=f.id===s.following,nt=s.notify.includes(f.id),sv=!(s.save_off||[]).includes(f.id),pl=(s.playlists||{})[f.id],pn=(s.pins||[]).includes(f.id);
-return `<div class="c ${on?'on':''} ${f.is_playing?'p':''}"><div class="n"><span class="dot"></span>${esc(f.name)}
+return `<div class="c ${on?'on':''} ${f.is_playing?'p':''}"><div class="n"><span class="dot"></span>${s.profiles?`<button class="nm" onclick="openProf('${f.id}')">${esc(f.name)}</button>`:esc(f.name)}
 <span class="d">${f.is_playing?'listening now':'&middot; '+ago(f.timestamp)}</span></div>${s.pins?`<button class="pin ${pn?'on':''}" aria-pressed="${pn}" aria-label="${pn?'Unpin':'Pin to top'}" title="${pn?'Unpin':'Pin to top'}" onclick="api('/api/pin',{id:'${f.id}',on:${!pn}}).then(draw)"><svg viewBox="0 0 24 24"><path d="M8.5 3h7l-1 6.5 3.5 3.5v2H6v-2l3.5-3.5zM12 15v6"/></svg></button>`:''}<div class="t">${esc(f.title)}</div>
 <div class="a">${esc(f.artist)}</div>${ctxLine(f.context)}${pl?`<div class="x">Their songs: <a href="https://open.spotify.com/playlist/${pl}" onclick="event.preventDefault();api('/api/open',{url:'https://open.spotify.com/playlist/${pl}'}).then(draw)">Open playlist</a></div>`:''}<div class="btns"><button onclick="api('/api/play',{id:'${f.id}'}).then(draw)">Play</button>
 <button class="${on?'g':'k'}" onclick="api('/api/follow',{id:${on?'null':`'${f.id}'`}}).then(draw)">${on?'Listening along':'Listen along'}</button>
@@ -1856,6 +1984,11 @@ def make_handler(engine, key):
                 engine.set_follow(body.get("id"))
             elif p == "/api/notify" and body.get("id"):
                 engine.set_notify(body["id"], bool(body.get("on")))
+            elif p == "/api/profile" and body.get("id"):
+                self._ok(engine.profile(body["id"]))
+                return
+            elif p == "/api/tick" and body.get("id") and isinstance(body.get("uris"), list):
+                engine.tick_playlists(body["id"], body["uris"])
             elif p == "/api/pin" and body.get("id"):
                 engine.set_pin(body["id"], bool(body.get("on")))
             elif p == "/api/save" and body.get("id"):

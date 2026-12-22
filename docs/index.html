@@ -23,6 +23,13 @@ h1{font-size:19px;margin:0;letter-spacing:.3px}h1 small{color:var(--dim);font-we
 .lg{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12.5px;color:var(--dim);margin:6px 0 2px}.lg i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px}
 .sr{margin:14px 0}.sr .h{display:flex;justify-content:space-between;gap:10px;font-size:14px;font-weight:600}.sr .h span{color:var(--dim);font-weight:400;white-space:nowrap}
 .sb{display:flex;gap:2px;height:14px;margin:6px 0;border-radius:4px;overflow:hidden}.sb i{min-width:2px}.sr .v{font-size:12.5px;color:var(--dim)}
+.nm{background:none;border:0;border-radius:6px;padding:8px 0;margin:-8px 0;font:inherit;text-align:left;color:inherit}.nm::after{content:"\203A";color:var(--dim);margin-left:7px;font-weight:400}
+dialog{color:var(--text);background:var(--panel);border:1px solid var(--line);border-bottom:0;border-radius:16px 16px 0 0;padding:0 16px 24px;margin:auto auto 0;width:100%;max-width:520px;max-height:88vh;overflow:auto;overscroll-behavior:contain}
+dialog::backdrop{background:rgba(1,4,9,.65)}@media(min-width:640px){dialog{margin:auto;border-bottom:1px solid var(--line);border-radius:16px}}
+.ph{position:sticky;top:0;background:var(--panel);display:flex;justify-content:space-between;align-items:center;padding:14px 0 8px;font-size:18px;font-weight:650;z-index:1}
+.pr{display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--line)}.pr:last-child{border:0}
+.pr>a,.pr>div{flex:1;min-width:0;padding:10px 0;color:inherit;text-decoration:none;font-size:14.5px;overflow-wrap:anywhere}.pr small{display:block;color:var(--dim);font-size:12.5px;margin-top:2px}
+.pr .badge{margin-left:6px}.tk1{width:44px;height:44px;padding:0;flex:none;color:var(--accent);font-size:17px}
 .c{position:relative}.c .n{padding-right:40px}
 .pin{position:absolute;top:2px;right:2px;width:44px;height:44px;padding:0;border:0;display:grid;place-items:center;color:var(--dim)}
 .pin svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}
@@ -71,6 +78,7 @@ footer{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0 6px}
 <div id="you"></div>
 <div class="lbl">Friends</div>
 <div id="l"></div>
+<dialog id="prof" aria-label="Friend profile"><div id="profIn"></div></dialog>
 <div class="lbl">More</div>
 <details id="statsBox" class="card" ontoggle="if(this.open){chartsAt=0;drawStats(lastS)}"><summary>Listening stats</summary><div class="in">
 <div class="set" style="padding-top:0"><select id="per" onchange="statsPer=this.value;chartsAt=0;drawStats(lastS)"><option>Today</option><option>Last 7 days</option><option>All time</option></select>
@@ -216,6 +224,39 @@ function drawExtras(s){
  const sh=((s.stats||{}).top||{})[statsFr]||{};
  document.getElementById('tShared').innerHTML=(sh.shared||[]).map(([t,a,sec])=>`<li>${esc(t)} <span class="d">&middot; ${esc(a)} &middot; ${hm(sec)}</span></li>`).join('')||'<li class="d">Nothing yet</li>';
 }
+let profD=null,profId=null;
+const dlg=document.getElementById('prof');
+function link(uri){const a=uri.split(':');return 'https://open.spotify.com/'+a[1]+'/'+a[2]}
+function pRow(title,sub,url,extra,after){const t=`${esc(title)}${extra||''}${sub?`<small>${esc(sub)}</small>`:''}`;
+ return `<div class="pr">${url?`<a href="${esc(url)}" data-open>${t}</a>`:`<div>${t}</div>`}${after||''}</div>`}
+function drawProf(){const d=profD,b=document.getElementById('profIn');
+ const head=n=>`<div class="ph"><span>${esc(n)}</span><button onclick="closeProf()">Close</button></div>`;
+ if(!d){b.innerHTML=head('Loading...')+'<p class="s">Getting their profile...</p>';return}
+ if(!d.ok){b.innerHTML=head('Profile')+`<p class="s">${esc(d.msg)}</p>`;return}
+ const none=t=>`<p class="s">${t}</p>`,pl=d.playlists||[],nw=pl.filter(x=>x.new);
+ const row=x=>pRow(x.name,x.by?'by '+x.by:'',link(x.uri),x.new?'<span class="badge g">New</span>':'',x.new?`<button class="tk1" data-tick="${esc(x.uri)}" aria-label="Tick off as seen" title="Tick off as seen">&#10003;</button>`:'');
+ const list=(t,a)=>a.length?`<div class="ct">${t} (${a.length})</div>`+a.map(row).join(''):'';
+ b.innerHTML=head(d.name)+`<div class="ct">Last played songs</div>`
+ +(d.songs.slice(0,profAll?30:8).map(([u,t,a])=>pRow(t,a,link(u))).join('')||none(d.saving?'Nothing yet. Songs show here after they play for 20 seconds.':'Saving is off for this friend, so songs are not recorded.'))
+ +(d.songs.length>8&&!profAll?'<div class="btns"><button onclick="profAll=true;drawProf()">Show more</button></div>':'')
+ +`<div class="ct">Last played from</div>`+(d.from.map(([u,k,n,url])=>pRow(n||k,n?k:'',url)).join('')||none('Nothing yet. This fills in from now on.'))
+ +(d.msg?`<div class="ct">Public playlists</div>`+none(esc(d.msg)):!pl.length?`<div class="ct">Public playlists</div>`+none('No playlists on their public profile.'):
+  (nw.length>1?`<div class="btns"><button class="g" onclick="tick(profD.playlists.filter(x=>x.new).map(x=>x.uri))">&#10003; Tick off all ${nw.length} new</button></div>`:'')
+  +list('Playlists they made',pl.filter(x=>x.own))+list('Playlists they saved',pl.filter(x=>!x.own))
+  +(d.first?none('Any playlists they add after today will be marked New here.'):''))}
+let profAll=false;
+async function openProf(id){profId=id;profD=null;profAll=false;drawProf();if(!dlg.open){dlg.showModal();history.pushState({prof:1},'')}
+ let r;try{r=await api('/api/profile',{id})}catch(e){r={ok:false,msg:'Could not reach Listen Along. Is it running?'}}
+ if(profId===id&&dlg.open){profD=r;drawProf()}}
+function closeProf(){if(history.state&&history.state.prof)history.back();else dlg.close()}
+addEventListener('popstate',()=>{if(dlg.open)dlg.close()});
+dlg.addEventListener('cancel',e=>{e.preventDefault();closeProf()});
+dlg.addEventListener('click',e=>{if(e.target===dlg){closeProf();return}
+ const a=e.target.closest('[data-open]'),t=e.target.closest('[data-tick]');
+ if(a){e.preventDefault();api('/api/open',{url:a.href})}
+ if(t)tick([t.dataset.tick])});
+async function tick(uris){try{await api('/api/tick',{id:profId,uris})}catch(e){return}
+ profD.playlists.forEach(x=>{if(uris.includes(x.uri))x.new=false});drawProf()}
 function ctxLine(c){if(!c)return '';const n=c.name?': '+esc(c.name):'';
 return `<div class="x">${esc(c.kind)}${n}${c.url?` <a href="${c.url}" onclick="event.preventDefault();api('/api/open',{url:'${c.url}'}).then(draw)">Open</a>`:''}</div>`}
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
@@ -228,7 +269,7 @@ if(!qrDone&&s.phone_url){document.getElementById('pu').textContent=s.phone_url;
  if(window.QRCode){new QRCode(document.getElementById('qr'),{text:s.phone_url,width:180,height:180})}qrDone=true}
 if(!s.phone_url)document.getElementById('pu').textContent='Phone access is off (started with --local or no Wi-Fi found).';
 document.getElementById('l').innerHTML=s.friends.map(f=>{const on=f.id===s.following,nt=s.notify.includes(f.id),sv=!(s.save_off||[]).includes(f.id),pl=(s.playlists||{})[f.id],pn=(s.pins||[]).includes(f.id);
-return `<div class="c ${on?'on':''} ${f.is_playing?'p':''}"><div class="n"><span class="dot"></span>${esc(f.name)}
+return `<div class="c ${on?'on':''} ${f.is_playing?'p':''}"><div class="n"><span class="dot"></span>${s.profiles?`<button class="nm" onclick="openProf('${f.id}')">${esc(f.name)}</button>`:esc(f.name)}
 <span class="d">${f.is_playing?'listening now':'&middot; '+ago(f.timestamp)}</span></div>${s.pins?`<button class="pin ${pn?'on':''}" aria-pressed="${pn}" aria-label="${pn?'Unpin':'Pin to top'}" title="${pn?'Unpin':'Pin to top'}" onclick="api('/api/pin',{id:'${f.id}',on:${!pn}}).then(draw)"><svg viewBox="0 0 24 24"><path d="M8.5 3h7l-1 6.5 3.5 3.5v2H6v-2l3.5-3.5zM12 15v6"/></svg></button>`:''}<div class="t">${esc(f.title)}</div>
 <div class="a">${esc(f.artist)}</div>${ctxLine(f.context)}${pl?`<div class="x">Their songs: <a href="https://open.spotify.com/playlist/${pl}" onclick="event.preventDefault();api('/api/open',{url:'https://open.spotify.com/playlist/${pl}'}).then(draw)">Open playlist</a></div>`:''}<div class="btns"><button onclick="api('/api/play',{id:'${f.id}'}).then(draw)">Play</button>
 <button class="${on?'g':'k'}" onclick="api('/api/follow',{id:${on?'null':`'${f.id}'`}}).then(draw)">${on?'Listening along':'Listen along'}</button>
