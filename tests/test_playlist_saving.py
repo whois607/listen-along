@@ -10,11 +10,16 @@ class Me:
         return 201,{}
 class P: mode="official app"; me=Me()
 e=la.Engine(None,P(),la.Settings())
-def d(uri,pl=True): return {"u":{"id":"u","name":"Sam","uri":"spotify:track:"+uri,"title":uri,"artist":"","is_playing":pl,"timestamp":1}}
-e._record(d("A")); T[0]+=10; e._record(d("A")); print("before 20s:", [c[1] for c in calls])
+T0=[0]; now=[None]
+def d(uri,pl=True):
+    if now[0]!=uri: now[0],T0[0]=uri,T[0]
+    return {"u":{"id":"u","name":"Sam","uri":"spotify:track:"+uri,"title":uri,"artist":"","is_playing":pl,"timestamp":int(T0[0]*1000)}}
+e._record(d("A")); T[0]+=10; e._record(d("A")); assert not calls; print("before 20s:", [c[1] for c in calls])
 T[0]+=15; e._record(d("A")); T[0]+=8; e._record(d("A"))       # saved once only
 e._record(d("B")); T[0]+=5; e._record(d("C")); T[0]+=25; e._record(d("C"))  # B skipped
 e._record(d("OLD")); T[0]+=30; e._record(d("OLD"))             # already in playlist
+added=[c[2]["uris"] for c in calls if c[1].endswith("/items") and c[0]=="POST"]
+assert added==[["spotify:track:A"],["spotify:track:C"]], added
 for c in calls: print(c)
 print(e.events)
-e.set_save("u",False); T[0]+=30; e._record(d("Z")); T[0]+=30; e._record(d("Z")); print("after turning off, calls:",len(calls))
+e.set_save("u",False); T[0]+=30; e._record(d("Z")); T[0]+=30; e._record(d("Z")); assert len(calls)==4; print("after turning off, calls:",len(calls))

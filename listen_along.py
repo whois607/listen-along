@@ -6,7 +6,7 @@ Pick a friend from your normal Spotify friend activity and your Spotify plays
 what they play. Friends don't install or log in to anything.
 
   * Friend starts a new song   -> you get that song from the top.
-  * Friend stops listening     -> their last song is queued after your current one.
+  * Friend stops listening     -> your music is left alone (or gets their last song, if you choose that).
 
 Control it from a web page: on the PC, or on your phone's browser (same Wi-Fi).
 Playback can go to ANY of your Spotify devices, including your Android phone.
@@ -49,14 +49,40 @@ except ImportError:  # spotify_monitor depends on python-dotenv, so this is just
 APP_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(APP_DIR))
 import spotify_sidebar  # noqa: E402
-from spotify_sidebar import Account, SpotifyError, http, load_client_id  # noqa: E402  (shared helpers)
+from spotify_sidebar import Account, SpotifyError, load_client_id  # noqa: E402  (shared helpers)
+
+_plain_http = spotify_sidebar.http
+
+
+def http(method, url, **kw):
+    """Spotify answers some playback commands (pause, queue...) with text that isn't JSON. They worked, so that isn't
+    an error. Patched from here because an update only replaces this file, not spotify_sidebar.py."""
+    try:
+        return _plain_http(method, url, **kw)
+    except json.JSONDecodeError:
+        if method != "GET" and "/me/player" in url:
+            return 200, None
+        raise
+
+
+spotify_sidebar.http = http
 
 # Playback + saving friends' songs to playlists
 spotify_sidebar.SCOPES_ME = ("user-read-playback-state user-modify-playback-state user-read-currently-playing "
                              "playlist-read-private playlist-modify-private playlist-modify-public")
 
-VERSION = "2.4.0"
+VERSION = "2.5.2"
 WHATS_NEW = [
+    "Restarting or updating while you're paused no longer starts music on you, and song endings aren't cut off even when you're 15 seconds behind.",
+    "Fixed a cause of missed song changes and songs left in your queue: Spotify's odd replies to pause and queue were mistaken for failures.",
+    "Save the Debug log as a file: open Debug log and tap Save log to Downloads. It includes a summary and the full log.",
+    "The Debug log now lists which kinds of data Spotify sends (names of fields only, never what's in them), to see what else Listen Along could use.",
+    "Friends listening in a Spotify Jam now show as 'In a Spotify Jam'.",
+    "'Somewhere else in Spotify' is gone: more kinds of source are named, and any that still aren't show their type and go in the Debug log.",
+    "Fixes: smoother song changes (no restarts, no chopped endings, no stray songs in between), and song changes that got lost are sent again.",
+    "Your queue is left alone. When a friend goes offline nothing is queued unless you choose it in Listen along settings, and pausing your own music never swaps it for theirs. 'Queue and skip' is gone.",
+    "Songs reliably reach your friends' playlists: anything that can't be saved right away is kept and saved later, even after a restart.",
+    "Where a friend is playing from now shows far more often, and slow lookups no longer delay song changes.",
     "Friend profiles: tap a friend's name to see their last played songs, what they played them from, and their "
     "public playlists. New playlists get a New badge until you tick them off.",
     'New chart in Listening stats: what everyone plays from (playlists, albums, single songs, Spotify mixes, Liked Songs), compared side by side. It fills in from now on.',
@@ -100,12 +126,92 @@ def load_cookie():
     return cookie
 
 
+LOADING = "Song info loading..."
+
+
+class Background:
+    """Runs slow lookups off the main loop, one at a time per key and a few at once."""
+    def __init__(self, at_once=4):
+        self.busy, self.lock, self.slots = set(), threading.Lock(), threading.Semaphore(at_once)
+
+    def run(self, key, fn):
+        """Start fn unless the same job is still running. Returns an Event set when it finishes, or None."""
+        with self.lock:
+            if key in self.busy:
+                return None
+            self.busy.add(key)
+        done = threading.Event()
+
+        def work():
+            try:
+                with self.slots:
+                    fn()
+            except Exception:
+                pass   # every job reports or retries its own failures
+            finally:
+                with self.lock:
+                    self.busy.discard(key)
+                done.set()
+        threading.Thread(target=work, daemon=True).start()
+        return done
+
+
 class Feed:
+    FIRST_WAIT = 5.0    # the same for the first check, so songs have names from the start
+    LOOKUP_WAIT = 1.0   # seconds a check may wait for new song details; after that they show up when ready
+
     def __init__(self, cookie):
         self.cookie = cookie
+        self.bg = Background()
+        self.contexts = {}         # (context uri, friend uri) -> what context_info found
+        self.last_ctx = {}         # friend uri -> (track uri, context uri)
+        self.unknown, self.log = set(), None   # source types we couldn't name, and where to report them
+        self.name_tried = {}       # friend uri -> when we last looked up their name
         self.names = {}            # user uri -> display name (from buddylist)
         self.names_at = 0.0
         self.tracks = {}           # track uri -> {"title","artist","duration_ms"}
+
+    # What the friend feed is known to send and the app already uses
+    USED = {"entities[].userEntity.uri", "entities[].followEntity.uri"} | {
+        f"entities[].{who}.activity.{x}" for who in ("userEntity", "followEntity")
+        for x in ("entityUri", "timestamp", "isPlaying", "contextUri")}
+
+    def report_fields(self, log):
+        """List the fields the friend feed sends in the debug log, once each: names and types only, never what's in them."""
+        found = set()
+
+        def hook(reply, *a, **k):
+            try:
+                if reply.url.split("?")[0] != sm.SPOTIFY_LISTENING_ACTIVITY_URL or reply.status_code != 200:
+                    return
+                fields = {}
+                self._fields(reply.json(), "", fields)
+                fresh = {n: t for n, t in sorted(fields.items()) if n not in found}
+                new = [f"{n} ({t})" for n, t in fresh.items() if n not in self.USED]
+                used = [n.rsplit(".", 1)[-1] for n in fresh if n in self.USED]
+                found.update(fields)
+                if used:
+                    log(f"Spotify's friend feed sends, already used: {', '.join(dict.fromkeys(used))}"
+                        + ("" if new else ". Nothing else."))
+                if new:
+                    log(f"Spotify's friend feed sends, not used: {', '.join(new[:60])}")
+            except Exception:
+                pass   # only a curiosity: never get in the way of the reply itself
+        sm.SESSION.hooks["response"] = [hook]
+
+    def _fields(self, x, path, out, depth=0):
+        if isinstance(x, dict) and depth < 12:
+            people = {u.split(":")[-1] for u in list(self.names)} | set(list(self.names.values()))
+            for k, v in x.items():   # some replies use ids or usernames as field names
+                plain = re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_-]{0,39}", k) and k not in people and not re.search(r"\d{3}", k)
+                self._fields(v, f"{path}.{k if plain else '(id)'}".lstrip("."), out, depth + 1)
+        elif isinstance(x, list) and x and depth < 12:
+            for v in x[:50]:
+                self._fields(v, path + "[]", out, depth + 1)
+        elif path:
+            kind = {bool: "yes/no", int: "number", float: "number", str: "text", list: "list", dict: "group"}.get(type(x), "empty")
+            if out.get(path) in (None, "empty"):
+                out[path] = kind
 
     def token(self):
         return sm.spotify_get_access_token_from_sp_dc(self.cookie)
@@ -151,7 +257,7 @@ class Feed:
 
     def track_info(self, tok, uri):
         cached = self.tracks.get(uri)
-        if cached and (cached.get("ok") or time.time() - cached["at"] < 120):
+        if cached and not self._stale(cached):
             return cached
         try:
             i = sm.spotify_get_track_info(tok, uri)
@@ -167,109 +273,199 @@ class Feed:
                     return self.tracks[uri]
                 except Exception:
                     pass
-            # Try again in 2 minutes; show a placeholder meanwhile
-            self.tracks[uri] = {"title": "Song info loading...", "artist": "", "duration_ms": 0,
-                                "ok": False, "at": time.time()}
+            # Try again soon; show a placeholder meanwhile
+            self.tracks[uri] = {"title": LOADING, "artist": "", "duration_ms": 0, "ok": False,
+                                "at": time.time(), "tries": (cached or {}).get("tries", 0) + 1}
         return self.tracks[uri]
+
+    @staticmethod
+    def _stale(hit):
+        """A failed lookup is tried again after 30s, then less and less often (5 minutes at most)."""
+        return not hit.get("ok", True) and time.time() - hit["at"] >= min(300, 30 * 2 ** (hit.get("tries", 1) - 1))
+
+    @staticmethod
+    def _service_name(kind, uri, tok):
+        try:
+            return (sm.spotify_activity_metadata(kind, uri, tok) or "") if tok else ""
+        except Exception:
+            return ""
 
     def context_info(self, ctx, friend_uri, info, tok=None, track_uri=None):
         """What they're playing from: {"kind", "name", "url"} (url only if you can open it too)."""
         if not ctx:
             return None
+        ctx = re.sub(r"^spotify:user:[^:]+:playlist:", "spotify:playlist:", ctx)
         if ":track:" in ctx:   # no playlist or album behind it: they picked one song (or its radio)
             same = ctx.rsplit(":", 1)[-1] == str(track_uri or "").rsplit(":", 1)[-1]
             radio = ctx.startswith("spotify:station:")
             return {"kind": "Song radio" if radio else "Single song" if same or not track_uri
                     else "Started from a single song", "name": "", "url": None, "ok": True, "at": time.time()}
-        if not hasattr(self, "contexts"):
-            self.contexts = {}
         key = (ctx, friend_uri)
         hit = self.contexts.get(key)
-        if hit and (hit.get("ok") or time.time() - hit["at"] < 300):
+        if hit and not self._stale(hit):
             return hit
         parts = ctx.split(":")
         kind_word, cid = (parts[1] if len(parts) > 2 else ""), parts[-1]
-        url = f"https://open.spotify.com/{kind_word}/{cid}" if kind_word in ("album", "playlist", "artist") else None
-        out = {"kind": "Playing from", "name": "", "url": None, "ok": True, "at": time.time()}
-        try:
-            if kind_word == "album":
-                name = info.get("album_name") if info.get("album_uri") == ctx else None
-                if not name and getattr(self, "official_get", None):
-                    name = self.official_get(f"/albums/{cid}").get("name")
-                out.update(kind="Album", name=name or "", url=url)
-            elif kind_word == "playlist":
-                svc_name = ""
-                try:  # Spotify's playlist service also knows personal lists such as Liked Songs
-                    svc_name = sm.spotify_activity_metadata("playlist", ctx, tok) if tok else ""
+        out = {**self._source_label(ctx), "url": None, "ok": True, "at": time.time(),
+               "tries": (hit or {}).get("tries", 0) + 1}
+        if kind_word in ("album", "playlist", "artist"):
+            out["url"] = f"https://open.spotify.com/{kind_word}/{cid}"
+        official = getattr(self, "official_get", None)
+        # Each lookup below can fail by itself: whatever the others found is still shown.
+        if kind_word == "album":
+            name = (info.get("album_name") if info.get("album_uri") == ctx else "") or self._service_name("album", ctx, tok)
+            if not name and official:
+                try:
+                    name = official(f"/albums/{cid}").get("name")
                 except Exception:
                     pass
-                if svc_name.strip().lower() in ("liked songs", "your liked songs", "songs you like"):
-                    out.update(kind="Their Liked Songs", name="", url=None)
-                    self.contexts[key] = out
-                    return out
-                meta = {}
-                try:
-                    meta = sm.spotify_get_playlist_info_web(ctx)
-                except Exception:
-                    if getattr(self, "official_get", None):
-                        d = self.official_get(f"/playlists/{cid}?fields=name,owner(id,display_name)")
+            out.update(name=name or "", ok=bool(name))
+        elif kind_word == "artist":
+            name = self._service_name("artist", ctx, tok)
+            out.update(name=name, ok=bool(name))
+        elif kind_word == "playlist":
+            # Spotify's playlist service also knows personal lists such as Liked Songs
+            svc_name = self._service_name("playlist", ctx, tok)
+            if svc_name.strip().lower() in ("liked songs", "your liked songs", "songs you like"):
+                out.update(kind="Their Liked Songs", url=None)
+                self.contexts[key] = out
+                return out
+            meta = {}
+            try:
+                meta = sm.spotify_get_playlist_info_web(ctx) or {}
+            except Exception:
+                if official:
+                    try:
+                        d = official(f"/playlists/{cid}?fields=name,owner(id,display_name)")
                         meta = {"sp_playlist_name": d.get("name"),
                                 "sp_playlist_owner": (d.get("owner") or {}).get("display_name"),
                                 "sp_playlist_owner_uri": "spotify:user:" + (d.get("owner") or {}).get("id", "")}
-                name = meta.get("sp_playlist_name") or ""
-                owner_uri = meta.get("sp_playlist_owner_uri") or ""
-                owner = meta.get("sp_playlist_owner") or ""
-                if cid.startswith("37i9dQZF1E"):
-                    out.update(kind="Spotify mix made for them", name=name or "DJ / Daily Mix / Radio")
-                elif owner_uri == friend_uri:
-                    out.update(kind="Their playlist", name=name, url=url)
-                elif owner_uri == "spotify:user:spotify" or owner.lower() == "spotify":
-                    out.update(kind="Spotify playlist", name=name, url=url)
-                else:
-                    out.update(kind=f"Playlist by {owner}" if owner else "Playlist", name=name, url=url)
-                if not meta:
-                    if svc_name:
-                        out.update(name=svc_name)
-                    else:
-                        out["ok"] = False
-            elif kind_word == "artist":
-                out.update(kind="Artist", name="", url=url)
-            elif ctx.endswith(":collection"):
-                out.update(kind="Their Liked Songs")
-            else:
-                # Anything else: a plain label, never a raw Spotify address
-                kinds = {"show": "Podcast", "episode": "Podcast episode", "station": "Radio", "search": "Spotify search"}
-                self.contexts[key] = out = dict(out, kind=kinds[kind_word]) if kind_word in kinds else None
-                return out
-        except Exception:
-            out.update(ok=False)
+                    except Exception:
+                        pass
+            name = meta.get("sp_playlist_name") or svc_name
+            owner_uri, owner = meta.get("sp_playlist_owner_uri") or "", meta.get("sp_playlist_owner") or ""
+            out.update(name=name, ok=bool(name))
+            if cid.startswith("37i9dQZF1E"):
+                out.update(kind="Spotify mix made for them", name=name or "DJ / Daily Mix / Radio", url=None)
+            elif owner_uri == friend_uri:
+                out["kind"] = "Their playlist"
+            elif owner_uri == "spotify:user:spotify" or owner.lower() == "spotify":
+                out["kind"] = "Spotify playlist"
+            elif owner:
+                out["kind"] = f"Playlist by {owner}"
+        elif kind_word == "list" and self._list_artist(ctx):   # a list from an artist's page
+            artist = self._list_artist(ctx)
+            name = self._service_name("artist", "spotify:artist:" + artist, tok)
+            out.update(name=name, ok=bool(name), url="https://open.spotify.com/artist/" + artist)
         self.contexts[key] = out
         return out
 
+    @staticmethod
+    def _list_artist(ctx):
+        m = re.search(r"\bartist[_:]([A-Za-z0-9]{22})$", ctx)
+        return m.group(1) if m else None
+
+    UNKNOWN = "Source Listen Along doesn't know yet"
+
+    def _source_label(self, ctx):
+        """{"kind", "name"} before any lookup. For an unknown type, the name is the readable part of the address
+        ("list, fresh picks"), and the address goes in the debug log so support for it can be added."""
+        kind = self._plain_kind(ctx)
+        if kind != self.UNKNOWN:
+            return {"kind": kind, "name": ""}
+        safe = re.sub(r"^(spotify:user:)[^:]+", r"\1(name hidden)", ctx)
+        sort = re.sub(r"[A-Za-z0-9]{22,}", "ID", safe)   # one report per type, not per list
+        if sort not in self.unknown:
+            self.unknown.add(sort)
+            if self.log:
+                self.log(f"unknown source type, please report this line: {safe}")
+        words = [w.replace("-", " ") for w in safe.split(":")[1:] if re.fullmatch(r"[a-z]+(-[a-z]+)*", w)]
+        return {"kind": kind, "name": ", ".join(words[:3])}
+
+    @classmethod
+    def _plain_kind(cls, ctx):
+        """A plain label for any source, never a raw Spotify address."""
+        if ctx.endswith(":collection") or ctx.startswith("spotify:collection"):
+            return "Their Liked Songs"
+        if ":playlist:37i9dQZF1E" in ctx:
+            return "Spotify mix made for them"
+        if re.match(r"spotify:user:[^:]+:collection:", ctx):
+            return "Their library"
+        if ctx.startswith("spotify:list:jam-list:"):
+            return "In a Spotify Jam"
+        if ctx.startswith("spotify:list:") and cls._list_artist(ctx):
+            return "Artist page"
+        if re.fullmatch(r"spotify:user:[^:]+", ctx):
+            return "A Spotify profile"
+        return {"album": "Album", "playlist": "Playlist", "artist": "Artist", "show": "Podcast",
+                "episode": "Podcast episode", "station": "Radio", "radio": "Radio", "search": "Spotify search",
+                "genre": "Spotify browse page", "webapi": "Started by another app"}.get(
+                    (ctx.split(":") + ["", ""])[1], cls.UNKNOWN)
+
+    def _context_uri(self, friend_uri, track_uri, ctx):
+        """Tidy up old-style playlist addresses, and remember the source if the feed drops it mid-song."""
+        ctx = re.sub(r"^spotify:user:[^:]+:playlist:", "spotify:playlist:", ctx or "")
+        if ctx:
+            self.last_ctx[friend_uri] = (track_uri, ctx)
+        else:
+            last = self.last_ctx.get(friend_uri)
+            ctx = last[1] if last and last[0] == track_uri else None
+        return ctx
+
+    def _context_now(self, ctx, friend_uri, track_uri):
+        """What we can say about the source right now, without looking anything up."""
+        if not ctx:
+            return {"kind": "Spotify didn't share the source", "name": "", "url": None}
+        if ":track:" in ctx:
+            return self.context_info(ctx, friend_uri, {}, None, track_uri)
+        return self.contexts.get((ctx, friend_uri)) or {**self._source_label(ctx), "url": None}
+
     def read(self):
-        """Returns {user_uri: friend dict} with live play state."""
+        """Returns {user_uri: friend dict} with live play state. Song and playlist names are looked up in the
+        background, so a slow lookup for one friend never holds up a song change."""
         tok = self.token()
-        self._refresh_names(tok)
-        out = {}
+        first = not self.names_at
+        if first:
+            self._refresh_names(tok)          # first check: get real names straight away
+        else:
+            self.bg.run("names", lambda: self._refresh_names(tok))
+        rows, new = [], []
         for f in sm.spotify_get_friends_json(tok).get("friends", []):
             u, t = f.get("user") or {}, f.get("track") or {}
             if not u.get("uri") or not t.get("uri"):
                 continue
-            info = self.track_info(tok, t["uri"])
-            if u["uri"] not in self.names:
-                try:
-                    nm = sm.spotify_activity_metadata("user", u["uri"], tok)
-                    if nm:
-                        self.names[u["uri"]] = nm
-                except Exception:
-                    pass
-            out[u["uri"]] = {
-                "id": u["uri"],
-                "name": self.names.get(u["uri"]) or u.get("name") or u["uri"].split(":")[-1],
-                "uri": t["uri"], "title": info["title"], "artist": info["artist"],
+            uid, track = u["uri"], t["uri"]
+            ctx = self._context_uri(uid, track, (t.get("context") or {}).get("uri"))
+            rows.append((f, u, uid, track, ctx))
+            known, src = self.tracks.get(track), self.contexts.get((ctx, uid))
+            need_ctx = bool(ctx) and ":track:" not in ctx and (not src or self._stale(src))
+            if not known or self._stale(known) or need_ctx:
+                def look_up(track=track, ctx=ctx, uid=uid, need_ctx=need_ctx):
+                    info = self.track_info(tok, track)
+                    if need_ctx:
+                        self.context_info(ctx, uid, info, tok, track)
+                new.append(self.bg.run((track, ctx, uid), look_up))
+            if uid not in self.names and time.time() - self.name_tried.get(uid, 0) > 600:
+                self.name_tried[uid] = time.time()
+
+                def look_up_name(uid=uid):
+                    name = self._service_name("user", uid, tok)
+                    if name:
+                        self.names[uid] = name
+                new.append(self.bg.run(("name", uid), look_up_name))
+        end = time.monotonic() + (self.FIRST_WAIT if first else self.LOOKUP_WAIT)
+        for done in new:
+            if done:
+                done.wait(max(0, end - time.monotonic()))
+        out = {}
+        for f, u, uid, track, ctx in rows:
+            info = self.tracks.get(track) or {"title": LOADING, "artist": "", "duration_ms": 0}
+            out[uid] = {
+                "id": uid,
+                "name": self.names.get(uid) or u.get("name") or uid.split(":")[-1],
+                "uri": track, "title": info["title"], "artist": info["artist"],
                 "duration_ms": info["duration_ms"],
-                "context_uri": (t.get("context") or {}).get("uri") or None,
-                "context": self.context_info((t.get("context") or {}).get("uri") or None, u["uri"], info, tok, t.get("uri")),
+                "context_uri": ctx, "context": self._context_now(ctx, uid, track),
                 "is_playing": bool(f.get("isPlaying")),
                 "timestamp": f.get("timestamp", 0)}
         return out
@@ -340,18 +536,27 @@ class Player:
             return http(method, API + path, token=self.feed.token(), **kw)
         except SpotifyError as e:
             if e.status == 429:
-                secs = min(max(e.retry_after or 60, 30), 3600)
+                secs = min(max(e.retry_after or 30, 1), 3600)
                 self.cooldown_until = time.time() + secs
                 raise RateLimited(secs) from None
             raise
 
-    def _now_playing_is(self, uri):
-        time.sleep(1.5)
-        try:
-            status, d = self._call("GET", "/me/player/currently-playing")
-            return bool(d and d.get("item") and d["item"].get("uri") == uri)
-        except Exception:
-            return True  # can't tell; don't double-start
+    def _landed(self, fr, before):
+        """Did starting their playlist/album land on their song? Spotify's status runs a few seconds behind, so
+        still seeing the song from before proves nothing; only a different song seen twice does."""
+        wrong = 0
+        for _ in range(3):
+            time.sleep(1)
+            try:
+                now = self.my_state()["uri"]
+            except Exception:
+                return True   # can't tell; don't double-start
+            if now == fr["uri"] or fr.get("title") == LOADING:
+                return True
+            wrong += bool(now and now != before)
+            if wrong >= 2:
+                return False
+        return True   # nothing changed yet: the engine checks again shortly
 
     def official_track(self, uri):
         """Song name via your own developer app (separate allowance from the web player)."""
@@ -360,7 +565,8 @@ class Player:
         _, t = self.me.call("GET", "/tracks/" + uri.rsplit(":", 1)[-1])
         return {"title": t.get("name", "Unknown song"),
                 "artist": ", ".join(a["name"] for a in t.get("artists", [])),
-                "duration_ms": t.get("duration_ms") or 0}
+                "duration_ms": t.get("duration_ms") or 0,
+                "album_uri": (t.get("album") or {}).get("uri"), "album_name": (t.get("album") or {}).get("name")}
 
     def _play_api(self, body):
         try:
@@ -377,18 +583,14 @@ class Player:
             self._call("PUT", "/me/player/play", data=body, params={"device_id": dev["id"]})
 
     switch_method = "direct"
+    ours = ()      # the last few friend songs we started, newest first
+    seen = None    # the song my_state last saw you on
 
     def play(self, fr):
         """Play the friend's song from the top (their playlist/album if possible)."""
-        if self.mode != "desktop" and self.switch_method == "queue":
-            try:   # add to your queue and skip straight to it
-                self._call("POST", "/me/player/queue", params={"uri": fr["uri"]})
-                self._call("POST", "/me/player/next")
-                return
-            except (RuntimeError, RateLimited):
-                raise
-            except SpotifyError:
-                pass   # e.g. nothing active: fall back to a normal play
+        # Never through your queue: Spotify can't take a song back out of it, so if you had songs queued,
+        # one of yours would play and theirs would be left behind to pop up later.
+        before, self.ours = self.seen, (fr, *self.ours)[:3]
         if self.mode != "desktop" and self.switch_method == "pause":
             try:
                 self.pause()
@@ -404,19 +606,21 @@ class Player:
             for b in bodies:
                 try:
                     self._play_api(b)
-                    if "context_uri" in b and not self._now_playing_is(fr["uri"]):
+                    if "context_uri" in b and not self._landed(fr, before):
                         continue  # the playlist started something else: play just the song
                     return
                 except RuntimeError:
                     raise
-                except RateLimited:
+                except RateLimited as e:
+                    if e.secs <= 20:
+                        raise   # over in a moment: try again on the next check
                     # Temporary: open it in the Spotify app on this device instead, keep using the API later
                     self._play_desktop(fr["uri"])
                     return
                 except SpotifyError as e:
                     err = e
-            if not self.desktop_ok:
-                raise err
+            if not self.desktop_ok or err.status != 403 or "RESTRICTION" in str(err.body).upper():
+                raise err   # a passing problem: try again on the next check
             self.mode = "desktop"  # Web API refused (e.g. not Premium): use the local app from now on
         self._play_desktop(fr["uri"])
 
@@ -447,8 +651,17 @@ class Player:
         status, d = self._call("GET", "/me/player/currently-playing")
         if status == 204 or not d or not d.get("item"):
             return {"playing": False, "uri": None, "left": 0}
-        left = (d["item"].get("duration_ms") or 0) - (d.get("progress_ms") or 0)
-        return {"playing": bool(d.get("is_playing")), "uri": d["item"].get("uri"), "left": max(0, left),
+        item = d["item"]
+        uri, left = item.get("uri"), (item.get("duration_ms") or 0) - (d.get("progress_ms") or 0)
+        # Spotify may play your country's copy of a song, which has another id: still the same song.
+        if all(uri != x["uri"] for x in self.ours):
+            for x in self.ours:
+                if (item.get("name") or "").casefold() == x["title"].casefold() and \
+                        all(a.get("name", "") in x["artist"] for a in (item.get("artists") or [])[:1]):
+                    uri = x["uri"]
+                    break
+        self.seen = uri
+        return {"playing": bool(d.get("is_playing")), "uri": uri, "left": max(0, left), "dur": item.get("duration_ms") or 0,
                 "context": (d.get("context") or {}).get("uri")}
 
     def resume(self):
@@ -540,10 +753,13 @@ def _version_tuple(v):
         return (0,)
 
 
+DOWNLOADS = Path("/storage/emulated/0/Download")   # on Android
+
+
 def find_update():
     """Look in Downloads for a newer listen_along*.py. Returns {"version", "path"} or None."""
     import re
-    roots = [Path("/storage/emulated/0/Download")] if _is_android() else [Path.home() / "Downloads"]
+    roots = [DOWNLOADS] if _is_android() else [Path.home() / "Downloads"]
     best = None
     for root in roots:
         if not root.is_dir():
@@ -618,11 +834,15 @@ def load_json(path, default):
 class Settings:
     """Remembers your choices between restarts."""
     def __init__(self):
-        self.data = {"follow": None, "notify": [], "offline": "queue", "park": True, "last_follow": None, "park_secs": 0,
-                     "moments": True, "recap": True, "recap_sent": None, "my_last": None, "save_off": [], "pins": [], "pl_seen": {}, "playlists": {}, "switch": "direct",
+        self.data = {"follow": None, "notify": [], "offline": "none", "offline_v2": True, "park": True, "last_follow": None, "park_secs": 0,
+                     "moments": True, "recap": True, "recap_sent": None, "my_last": None, "save_off": [], "pins": [], "pl_seen": {}, "playlists": {}, "to_save": {}, "save_names": {}, "switch": "direct",
                      "ntfy_topic": "listen-along-" + secrets.token_hex(6)}
         loaded = load_json(SETTINGS_FILE, {})
         self.data.update(loaded)
+        if loaded and "offline_v2" not in loaded and loaded.get("offline") == "queue":
+            self.data["offline"] = "none"   # queueing their last song used to be the default; now you choose it
+        if self.data["switch"] not in ("direct", "pause"):
+            self.data["switch"] = "direct"  # "queue and skip" left songs behind in your queue
         if loaded:   # keep a known-good copy from each start
             try:
                 save_json(SETTINGS_FILE.with_suffix(SETTINGS_FILE.suffix + ".bak"), self.data, indent=2)
@@ -669,6 +889,11 @@ class Engine:
     def __init__(self, feed, player, settings):
         self.feed, self.player, self.settings = feed, player, settings
         self.lock = threading.Lock()
+        self.step_lock = threading.RLock()   # one song switch at a time (page clicks vs. the main loop)
+        self.save_lock = threading.Lock()    # the list of songs waiting to be saved
+        self.bg = Background()
+        self.prev = None                     # (uri, ms left, when) the last time you were seen playing
+        self.work_secs, self.read_secs = 0.0, 99.0
         self.friends, self.error = {}, None
         self.status = "Starting..."
         self.phone_url = None
@@ -676,7 +901,9 @@ class Engine:
         # Resume listening along with whoever you picked last time.
         self.follow = {"id": settings["follow"], "played": None, "queued": None, "pending": None, "armed": False}
         self.me = {"paused_since": None, "away": False, "parked": False, "checked": 0.0, "user_paused": False, "our_play_at": 0.0}
-        self.events = list(load_json(LOG_FILE, []))[-self.LOG_MAX:]
+        self.findings = []
+        self.events = [x for x in load_json(LOG_FILE, [])     # v2.4.4 to v2.5.1 listed far too many fields
+                       if not re.search(r"Spotify's (pathfinder|playlist/|user-profile)", x)][-self.LOG_MAX:]
         self.player.switch_method = settings["switch"]
         self.my_left, self.my_left_at = None, 0.0
         self.my_cache = None          # (time, playing, uri)
@@ -690,9 +917,10 @@ class Engine:
 
     def set_follow(self, fid):
         with self.lock:
-            self.follow = {"id": fid, "played": None, "queued": None, "pending": None, "armed": True}
+            self.follow = {"id": fid, "played": None, "queued": None, "pending": None, "armed": True, "asked": True}
             self.me = {"paused_since": None, "away": False, "parked": False, "checked": 0.0, "user_paused": False, "our_play_at": 0.0}
             name = self.friends.get(fid, {}).get("name", "friend") if fid else None
+            self.prev = None
         self.settings.set("follow", fid)
         if fid:
             self.settings.set("last_follow", fid)
@@ -770,49 +998,91 @@ class Engine:
     def set_save(self, fid, on):
         off = [x for x in self.settings["save_off"] if x != fid] + ([] if on else [fid])
         self.settings.set("save_off", off)
+        if not on:
+            with self.save_lock:
+                self.settings.set("to_save", {k: v for k, v in self.settings["to_save"].items() if k != fid})
 
     def _record(self, data):
-        me = self.player.me
-        if not me:
+        self._note_songs(data)
+        self._save_waiting()
+
+    def _note_songs(self, data):
+        """Remember every song a friend has played for long enough. Quick, so it runs on every check; the list is
+        kept in the settings file, so a song that can't be saved right now is saved later, even after a restart."""
+        if not self.player.me:
             if not getattr(self, "_warned_nome", False):
                 self._warned_nome = True
                 self.log("playlist saving needs the developer-app login: python listen_along.py login")
             return
-        if not hasattr(self, "_seen"):
-            self._seen, self._saved, self._save_err = {}, {}, None
-        now_t = time.time()
+        seen, now_t = self.__dict__.setdefault("_seen", {}), time.time()
         for fid, fr in data.items():
             if fid in self.settings["save_off"] or not fr["is_playing"] or not fr["uri"].startswith("spotify:track:"):
                 continue
-            key = (fid, fr["uri"])
-            first = self._seen.setdefault(key, now_t)
-            if now_t - first < self.SAVE_AFTER:
+            cur = seen.get(fid)
+            if not cur or cur[0] != fr["uri"]:
+                # The feed says when they started it: a phone that dozes may only ever see each song once.
+                began = (fr.get("timestamp") or 0) / 1000
+                longest = (fr.get("duration_ms") or 600_000) / 1000 + 60   # older than the song itself: not a start time
+                seen[fid] = cur = [fr["uri"], began if 0 <= now_t - began < longest else now_t, False]
+            if cur[2] or now_t - cur[1] < self.SAVE_AFTER:
                 continue
+            cur[2] = True
+            with self.save_lock:
+                waiting = self.settings["to_save"].get(fid, [])
+                pid = self.settings["playlists"].get(fid)
+                if fr["uri"] not in waiting and fr["uri"] not in getattr(self, "_saved", {}).get(pid, ()):
+                    self.settings.set("to_save", {**self.settings["to_save"], fid: (waiting + [fr["uri"]])[-1000:]})
+                    self.settings.set("save_names", {**self.settings["save_names"], fid: fr["name"]})
+
+    def _save_waiting(self):
+        """Add the waiting songs to their playlists. After an error it waits (as long as Spotify asks) and retries."""
+        me = self.player.me
+        if not me or time.time() < getattr(self, "_save_after", 0):
+            return
+        if not hasattr(self, "_saved"):
+            self._saved = {}
+        for fid, uris in list(self.settings["to_save"].items()):
+            if fid in self.settings["save_off"]:
+                continue
+            name = self.settings["save_names"].get(fid, "Friend")
+            pid = None
             try:
-                pid = self._playlist_for(fid, fr["name"])
-                if fr["uri"] in self._saved[pid]:
-                    continue
-                me.call("POST", f"/playlists/{pid}/items", data={"uris": [fr["uri"]]})
-                self._saved[pid].add(fr["uri"])
-                self.log(f"saved \"{fr['title']}\" to {fr['name']}'s playlist")
-                self._save_err = None
-            except SpotifyError as e:
-                msg = f"couldn't save song (Spotify {e.status}): {e}"
-                if msg != getattr(self, "_last_save_msg", None):
-                    self._last_save_msg = msg
-                    self.log(msg)
-                if e.status == 404:   # you deleted the playlist: make a fresh one next time
+                pid = self._playlist_for(fid, name)
+                batch = [u for u in uris if u not in self._saved[pid]][:100]
+                if batch:
+                    me.call("POST", f"/playlists/{pid}/items", data={"uris": batch})
+                    self._saved[pid].update(batch)
+                    titles = [self.feed_title(u) for u in batch]
+                    self.log(f"saved {', '.join(titles[:3])}{' and more' if len(titles) > 3 else ''} to {name}'s playlist")
+                with self.save_lock:
+                    left = {k: [u for u in v if k != fid or u not in self._saved[pid]]
+                            for k, v in self.settings["to_save"].items()}
+                    self.settings.set("to_save", {k: v for k, v in left.items() if v})
+                self._save_fails = 0
+            except Exception as e:
+                status = e.status if isinstance(e, SpotifyError) else None
+                self.log_err(f"saving songs to {name}'s playlist (will try again)", e)
+                self._saved.pop(pid, None)   # it may have gone through anyway: re-read the playlist before retrying
+                if status == 404 and pid and self._playlist_gone(pid):   # you deleted it: make a fresh one
                     pls = dict(self.settings["playlists"]); pls.pop(fid, None)
                     self.settings.set("playlists", pls)
-                elif e.status in (401, 403) and self._save_err != "scope":
-                    self._save_err = "scope"
-                    self.status = ("To save songs to playlists, log in again once: "
-                                   "python listen_along.py login")
-            except Exception as e:
-                self.log(f"couldn't save song: {e}")
-        # forget old entries
-        if len(self._seen) > 2000:
-            self._seen = {k: v for k, v in self._seen.items() if now_t - v < 3600}
+                if status in (401, 403):
+                    self.status = "To save songs to playlists, log in again once: python listen_along.py login"
+                self._save_fails = getattr(self, "_save_fails", 0) + 1
+                pause = min(30 * 2 ** (self._save_fails - 1), 600)
+                self._save_after = time.time() + max(pause, getattr(e, "retry_after", None) or 0)
+                if status == 429:
+                    return   # applies to every playlist
+
+    def _playlist_gone(self, pid):
+        """One 404 can be a hiccup, and a second playlist would split their songs: ask again before giving up."""
+        try:
+            self.player.me.call("GET", f"/playlists/{pid}?fields=id")
+            return False
+        except SpotifyError as e:
+            return e.status == 404
+        except Exception:
+            return False
 
     def _playlist_for(self, fid, name):
         me = self.player.me
@@ -827,7 +1097,7 @@ class Engine:
             self.log(f"created playlist \"{name} (Listen Along)\"")
         if pid not in self._saved:
             have, url = set(), f"/playlists/{pid}/items?limit=100"
-            for _ in range(50):   # read what's already in it so nothing gets added twice
+            for _ in range(200):   # read what's already in it so nothing gets added twice
                 _, d = me.call("GET", url)
                 for it in (d or {}).get("items", []):
                     t = it.get("item") or it.get("track") or {}
@@ -906,7 +1176,8 @@ class Engine:
                 cur = self._play_seen.get(fid)
                 if not cur or cur[0] != fr["uri"]:
                     self._play_seen[fid] = cur = [fr["uri"], now_t, False]
-                if not cur[2] and now_t - cur[1] >= 20 and fr["uri"].startswith("spotify:track:"):
+                if not cur[2] and now_t - cur[1] >= (20 if fr["title"] != LOADING else 60) \
+                        and fr["uri"].startswith("spotify:track:"):
                     cur[2] = True
                     e["plays"] = e.get("plays", 0) + 1
                     rec = songs.setdefault(fid, {}).setdefault(fr["uri"], [fr["title"], fr["artist"], 0])
@@ -949,11 +1220,11 @@ class Engine:
                 "check": self._last_played_check(c)}
 
     def _last_played_check(self, c):
-        fid = self._park_friend_id()
+        fid = self.follow["id"]
         fr = self.friends.get(fid) if fid else None
-        if not fr or not self.settings["park"]:
-            return None
         uri = self._my_effective_uri(c[2])
+        if not fr or not self.settings["park"] or not (self.me["parked"] or self._on_their_song(uri)):
+            return None
         mine = getattr(self.feed, "tracks", {}).get(uri, {}).get("title") if uri else None
         return {"friend": fr["name"], "their": fr["title"], "their_playing": fr["is_playing"],
                 "mine": mine or ("nothing yet" if not uri else "unknown song"),
@@ -966,7 +1237,7 @@ class Engine:
         if not hasattr(self, "_moments"):
             self._moments = {}
         key = (fid, fr["uri"])
-        if time.time() - self._moments.get(key, 0) < 6 * 3600:
+        if fr["title"] == LOADING or time.time() - self._moments.get(key, 0) < 6 * 3600:
             return
         self._moments[key] = time.time()
         self.log(f"sync moment: you and {fr['name']} are both on \"{fr['title']}\"")
@@ -1054,7 +1325,52 @@ class Engine:
                 ([t, a, secs] for t, a, secs in sh.values()), key=lambda x: -x[2])[:5]
         return {"periods": periods, "daily": daily, "top": top, "started": self.stats.get("started")}
 
-    LOG_MAX = 200
+    LOG_MAX = 600        # lines kept in the file
+    LOG_SHOWN = 200      # lines sent to the page, which asks every 3 seconds
+    FINDINGS = ("Spotify's ", "unknown source type")   # logged once per run, so kept apart from the rest
+
+    def log_text(self):
+        """The whole debug log as a plain text file: a summary first, then every line, oldest first."""
+        s, events, f = self.settings, list(self.events), self.follow
+        you = self.me
+        offline = {"none": "leave my music alone", "queue": "queue their last song", "now": "switch to it"}
+        errors = {}
+        for x in events:
+            if "  ERROR " in x:
+                what = x.split("  ERROR ", 1)[1]
+                errors[what] = errors.get(what, 0) + 1
+        out = [f"Listen Along debug log, saved {time.strftime('%d/%m/%Y %H:%M:%S %Z')}",
+               "Contains your friends' names and songs: share it privately, not in a public issue.", "",
+               "== Setup ==",
+               f"Version: {VERSION}   Python: {platform.python_version()}   spotify_monitor: {getattr(sm, 'VERSION', '?')}",
+               f"System: {'Android' if _is_android() else platform.system()}   Playback: {self.player.mode}",
+               f"Running for: {fmt_hm(time.time() - getattr(self, 'started_at', time.time()))}   "
+               f"Last check took: {self.work_secs:.1f}s (friend feed {self.read_secs:.1f}s)",
+               f"Switch songs by: {s['switch']}   When they go offline: {offline.get(s['offline'], s['offline'])}   "
+               f"Leave last played: {'on' if s['park'] else 'off'}",
+               f"Songs waiting to be saved: {sum(len(v) for v in s['to_save'].values())}", "",
+               "== Right now ==", f"Status: {self.status}", f"Feed error: {self.error or 'none'}",
+               f"Following: {(self.friends.get(f['id']) or {}).get('name', 'yes') if f['id'] else 'nobody'}   "
+               f"Waiting for their next song: {bool(f.get('waiting'))}   You paused: {bool(you.get('user_paused'))}", "",
+               "== What Spotify sends ==", *(list(self.findings) or ["Nothing recorded yet this run"]), "",
+               "== Errors ==", *([f"{n}x  {what}" for what, n in errors.items()] or ["None"]), "",
+               f"== Log, oldest first ({len(events)} lines) ==", *events, ""]
+        text = "\n".join(out)
+        for secret in (getattr(self, "key", None), s["ntfy_topic"], os.environ.get("SP_DC_COOKIE")):
+            if secret:
+                text = text.replace(secret, "(hidden)")
+        return text
+
+    def save_log(self, on_this_phone):
+        """Straight into Downloads if the page is open on the phone itself; otherwise the browser downloads it."""
+        name, text = time.strftime("listen-along-log-%Y%m%d-%H%M%S.txt"), self.log_text()
+        if on_this_phone and _is_android():
+            try:
+                (DOWNLOADS / name).write_text(text, encoding="utf-8")
+                return {"saved": True, "name": name}
+            except OSError as e:
+                self.log_err("saving the log to Downloads", e)
+        return {"saved": False, "name": name, "text": text}
 
     def log_err(self, where, e):
         """Errors go in the log too (not just the status line), without repeating the same one every poll."""
@@ -1069,6 +1385,9 @@ class Engine:
     def log(self, msg):
         self.events.append(time.strftime("%d/%m %H:%M:%S") + "  " + msg)
         del self.events[:-self.LOG_MAX]
+        if msg.startswith(self.FINDINGS):
+            self.findings.append(msg)
+            del self.findings[:-100]
         try:
             save_json(LOG_FILE, self.events)
         except OSError:
@@ -1078,7 +1397,7 @@ class Engine:
         """Debug: record what your Spotify actually plays in the seconds after a switch."""
         def run():
             last = None
-            for delay in (0.2, 0.3, 0.5, 1.0, 1.5, 2.5):
+            for delay in (1.5, 3):
                 time.sleep(delay)
                 try:
                     st = self.player.my_state()
@@ -1096,12 +1415,10 @@ class Engine:
         """Look up the name of what YOU are playing (cached), for the 'You' card."""
         if not uri or not uri.startswith("spotify:track:") or not hasattr(self.feed, "track_info"):
             return
-        if uri in getattr(self.feed, "tracks", {}):
+        hit = getattr(self.feed, "tracks", {}).get(uri)
+        if hit and (hit.get("ok", True) or not Feed._stale(hit)):
             return
-        try:
-            self.feed.track_info(self.feed.token(), uri)
-        except Exception:
-            pass
+        self.bg.run(("title", uri), lambda: self.feed.track_info(self.feed.token(), uri))
 
     def feed_title(self, uri):
         t = getattr(self.feed, "tracks", {}).get(uri) if self.feed else None
@@ -1129,6 +1446,10 @@ class Engine:
         elif uri:
             self.settings.data["my_last"][1] = time.time()
 
+    def _on_their_song(self, uri):
+        """Are you on a song listen along gave you (rather than your own music)?"""
+        return bool(self.follow["id"] and self.follow["played"] and self._my_effective_uri(uri) == self.follow["played"])
+
     def _my_effective_uri(self, uri):
         return uri or ((self.settings["my_last"] or [None])[0])
 
@@ -1143,6 +1464,8 @@ class Engine:
         if fr["is_playing"] and not failed_ours:
             return
         tries = self.me.setdefault("park_tries", {})
+        if tries.get("no device"):
+            return   # Spotify is closed: nothing to fix until you play something again
         n, last = tries.get(fr["uri"], (0, 0))
         if n >= 3 or time.time() - last < 60:
             return
@@ -1154,6 +1477,7 @@ class Engine:
             self.me["parked_at"] = time.time()
             self.log(f"  fixed: {how}")
         except Exception as e:
+            tries["no device"] = isinstance(e, RuntimeError)
             self.log_err("fixing last played", e)
 
     def _park_quietly(self, fr):
@@ -1176,28 +1500,11 @@ class Engine:
                 return "already their song, nothing to change"
         except Exception:
             pass
-        # 1. Queue it and skip to it, then pause blind straight away (don't wait for Spotify's
-        #    laggy status), then confirm it landed on their song.
+        if getattr(pl, "cooldown_until", 0) > time.time():
+            raise RateLimited(int(pl.cooldown_until - time.time()) + 1)
         secs = float(self.settings["park_secs"] or 0)
-        try:
-            pl._call("POST", "/me/player/queue", params={"uri": target})
-            # Only skip if their song is now next up; if you'd queued songs yourself, skipping
-            # would play one of those instead, so use the play method below.
-            _, q = pl._call("GET", "/me/player/queue")
-            nxt = (((q or {}).get("queue") or [{}])[0] or {}).get("uri")
-            if nxt != target:
-                raise RuntimeError("you have other songs queued, so skipping would play one of those")
-            pl._call("POST", "/me/player/next")
-            time.sleep(secs if secs > 0 else 0.15)
-            pl.pause()
-            st = wait_for_target()
-            if st:
-                if st["playing"]:
-                    pl.pause()
-                return "queue + skip" + (f", played {secs:g}s" if secs > 0 else " + instant pause")
-        except Exception as e:
-            self.log(f"  queue + skip didn't work ({e}), trying muted play")
-        # 2. Mute (if Spotify allows it on this device), play, pause the moment it switches.
+        # 1. Mute (if Spotify allows it on this device), play just that song, and pause blind straight away
+        #    (Spotify's status lags), then confirm. Never through the queue: see Player.play.
         vol = None
         try:
             _, d = pl._call("GET", "/me/player")
@@ -1207,11 +1514,12 @@ class Engine:
         except Exception:
             vol = None
         try:
-            pl.play(fr)
-            wait_for_target()
-            if secs > 0:
-                time.sleep(secs)
+            pl.play(dict(fr, context_uri=None))
+            time.sleep(secs if secs > 0 else 0.15)
             pl.pause()
+            st = wait_for_target()
+            if st and st["playing"]:
+                pl.pause()
         finally:
             if vol is not None:
                 try:
@@ -1221,7 +1529,7 @@ class Engine:
         return ("muted play" if vol is not None else "play") + (f" for {secs:g}s" if secs > 0 else " + instant pause")
 
     def set_switch(self, method):
-        if method in ("direct", "pause", "queue"):
+        if method in ("direct", "pause"):
             self.settings.set("switch", method)
             self.player.switch_method = method
 
@@ -1237,7 +1545,7 @@ class Engine:
         self.settings.set("park", bool(on))
 
     def set_offline(self, mode):
-        if mode in ("queue", "now"):
+        if mode in ("none", "queue", "now"):
             self.settings.set("offline", mode)
             with self.lock:
                 self.follow.update(queued=None, pending=None)
@@ -1258,7 +1566,12 @@ class Engine:
         try:
             self.log(f"Play button: \"{fr['title']}\"")
             self.me.update(user_paused=False, away=False, paused_since=None, our_play_at=time.time())
-            self.player.play(fr)
+            with self.step_lock:
+                try:
+                    self.player.my_state()   # so play() knows what you were on before
+                except Exception:
+                    pass
+                self.player.play(fr)
             self._sample_after_play(fr["uri"], fr["name"])
             self.status = f"Playing {fr['title']}"
         except Exception as e:
@@ -1275,33 +1588,49 @@ class Engine:
                 time.sleep(5)
 
     def _loop_once(self):
+        """Song changes first; everything that can wait (notifications, stats, saving) comes after."""
+        self._looping = True
+        begun, data = time.time(), None
         try:
-            data = self.feed.read()
-            with self.lock:
-                self.friends, self.error = data, None
-            self._check_alerts(data)
-            try:
-                self._tally(data)
-            except Exception as e:
-                self.log(f"stats error: {e}")
-            try:
-                self._record(data)
-            except Exception as e:
-                self.log(f"playlist saving error: {e}")
+            data = self._read_friends()
         except Exception as e:
             with self.lock:
                 self.error = f"{type(e).__name__}: {e}"
             self.log_err("reading friend activity", e)
         self._step_safe()
         try:
-            self._check_me()
+            with self.step_lock:
+                self._check_me()
         except RateLimited as e:
             self.status = str(e)
             self.log_err("checking your playback", e)
         except Exception as e:
             self.status = f"Couldn't check your playback: {e}"
             self.log_err("checking your playback", e)
+        if data is not None:
+            for what, chore in (("notifications", self._check_alerts), ("stats", self._tally),
+                                ("playlist saving", self._note_songs)):
+                try:
+                    chore(data)
+                except Exception as e:
+                    self.log_err(what, e)
+            self.bg.run("record", self._save_safe)
+        self.work_secs = time.time() - begun
         time.sleep(self._next_interval())
+
+    def _read_friends(self):
+        begun = time.time()
+        data = self.feed.read()
+        self.read_secs = time.time() - begun
+        with self.lock:
+            self.friends, self.error = data, None
+        return data
+
+    def _save_safe(self):
+        try:
+            self._save_waiting()
+        except Exception as e:
+            self.log_err("playlist saving", e)
 
     def start(self):
         """Start the background loop plus a watchdog that restarts it if it ever dies."""
@@ -1352,8 +1681,8 @@ class Engine:
 
     def _next_interval(self):
         left = self._my_left_now()
-        near_end = left is not None and left <= 12000
-        if near_end or self._in_end_window() or self.follow.get("waiting") or self.follow.get("candidate"):
+        near_end = left is not None and left <= 12000 + min(self.work_secs, 10) * 1000
+        if near_end or self.follow.get("verify") or self.follow.get("finishing") or self._in_end_window() or self.follow.get("waiting") or self.follow.get("candidate"):
             return 2          # check fast around song changes
         return 5 if self.follow["id"] else POLL_SECONDS
 
@@ -1377,33 +1706,51 @@ class Engine:
         self.my_cache, self.my_ctx = (time.time(), st["playing"], st["uri"]), st.get("context")
         self._remember_mine(st["uri"])
         self._learn_title(st["uri"])
+        song_over = self._their_song_ran_out()   # judged from the check before this one
         if st["playing"]:
             self.my_left, self.my_left_at = st["left"], time.time()
+            self.prev = (st["uri"], st["left"], time.time())
         else:
             self.my_left = None
-        window = following_live and st["playing"] and st["left"] <= 12000
+        if self._check_switch_landed(st):
+            return
 
         # 1a. Your copy of their song is about to end and they haven't moved on yet:
         #     pause just before the end so Spotify never starts one of your songs / autoplay.
-        if (window and fr and st["playing"] and f["played"]
+        if (following_live and st["playing"] and f["played"]
                 and st["uri"] == f["played"] and fr["uri"] == f["played"]
-                and 0 < st["left"] <= 4500 and not f.get("waiting")):
-            time.sleep(max(0, st["left"] - 900) / 1000)
-            with self.lock:
-                fr2 = self.friends.get(fid)
-            if fr2 and fr2["uri"] == f["played"]:
-                self.log("your song nearly over, they haven't changed: pausing you")
-                self.player.pause()
-                f["waiting"] = True
-                self.status = f"Waiting for {fr['name']}'s next song..."
+                and 0 < st["left"] <= self._no_later_check() and not f.get("waiting")):
+            end = time.time() + st["left"] / 1000
+            if self.read_secs < 1 and end - time.time() > 2.8:   # one last look at what they're on
+                time.sleep(end - time.time() - 2.4)
+                try:
+                    self._read_friends()
+                except Exception:
+                    pass
+                with self.lock:
+                    fr2 = self.friends.get(fid)
+                if fr2 and fr2["uri"] != f["played"]:
+                    self._step_safe()
+                    return
+            time.sleep(max(0, end - time.time() - 0.9))
+            self.log("your song nearly over, they haven't changed: pausing you")
+            self.player.pause()
+            f["waiting"] = True
+            self.status = f"Waiting for {fr['name']}'s next song..."
             return
 
-        # 1b. Backup: your song ended and Spotify autoplay started something else
-        if (window and fr and fr["is_playing"] and st["playing"] and f["played"]
-                and fr["uri"] == f["played"] and st["uri"] and st["uri"] != f["played"]
-                and not f.get("waiting")):
+        # 1b. Backup: their song ran out on you and something else started (autoplay or your own music).
+        #     A song you picked yourself partway through doesn't count.
+        if (following_live and st["playing"] and song_over and fr["uri"] == f["played"]
+                and st["uri"] and st["uri"] != f["played"] and not f.get("waiting")):
             self.log(f"autoplay/your song started ({self.feed_title(st['uri'])}): pausing you")
             self.player.pause()
+            f["waiting"] = True
+            self.status = f"Waiting for {fr['name']}'s next song..."
+            return
+        # 1c. Their song ran out and Spotify just stopped (autoplay off): that isn't you pressing pause.
+        if (following_live and not st["playing"] and song_over and not self.me["user_paused"]
+                and st["uri"] in (None, f["played"]) and not f.get("waiting")):
             f["waiting"] = True
             self.status = f"Waiting for {fr['name']}'s next song..."
             return
@@ -1426,7 +1773,10 @@ class Engine:
         if st["playing"] and self.me["parked"] and time.time() - self.me.get("parked_at", 0) < 15:
             return   # that's Spotify settling after we set your last played, not you pressing play
         if st["playing"]:
-            if self.me["away"] or self.me["user_paused"]:
+            if (self.me["user_paused"] and not self.me["away"] and st["uri"] == f["played"]
+                    and time.time() - (self.me["paused_since"] or 0) < 15):
+                self.log("playing again after a moment: carrying on")   # or Spotify's status just hiccuped
+            elif self.me["away"] or self.me["user_paused"]:
                 # You're back: carry on from their NEXT song, don't yank your pick away now
                 if fr and f["id"]:
                     f.update(played=fr["uri"], played_ts=fr.get("timestamp", 0))
@@ -1446,8 +1796,10 @@ class Engine:
             self._recheck_last_played(fr, st)
         if not self.me["away"] and time.time() - since >= self.AWAY_AFTER:
             self.me["away"] = True
-            self.status = "You stopped listening, so listen along is paused until you play something."
-            if self.settings["park"] and fr and not self.me["parked"]:
+            if f["id"]:
+                self.status = "You stopped listening, so listen along is paused until you play something."
+            # Only if you stopped on a song listen along gave you: your own music stays as you left it.
+            if self.settings["park"] and fr and not self.me["parked"] and self._on_their_song(st["uri"]):
                 self.me["parked"] = True
                 self.me["parked_at"] = time.time()
                 self.log(f"you've been paused {self.AWAY_AFTER // 60} min: setting your last played to \"{fr['title']}\"")
@@ -1461,7 +1813,37 @@ class Engine:
                     self.log_err("setting last played", e)
                     self.status = f"You stopped listening (couldn't set last played: {e})"
 
+    def _no_later_check(self):
+        """With this many ms left, the song would end before the next check: deal with its ending now."""
+        return min(max(4500, (self.work_secs + 2) * 1000 + 1200), 12000)
+
+    def _their_song_ran_out(self):
+        """Going by the last time we saw you playing, has the song listen along gave you reached its end?"""
+        return bool(self.prev and self.follow["played"] and self.prev[0] == self.follow["played"]
+                    and self.prev[1] - (time.time() - self.prev[2]) * 1000 <= 2500)
+
+    def _check_switch_landed(self, st):
+        """Spotify sometimes says OK to a switch and then doesn't do it. If you're still on the song from
+        before a few seconds later, send it again (twice at most)."""
+        v = self.follow.get("verify")
+        if not v:
+            return False
+        # Or the old song was about to end, and autoplay followed it instead of theirs (same length: it IS theirs)
+        ran_on = (st["uri"] not in (None, v["fr"]["uri"]) and v["ends"] <= time.time() and v["ends"] - v["at"] < 10
+                  and not v["tries"] and abs(st.get("dur", 0) - (v["fr"].get("duration_ms") or 0)) > 1500)
+        if (st["uri"] != v["before"] and not ran_on) or v["tries"] >= 2:
+            self.follow["verify"] = None
+            return False
+        if time.time() - v["at"] < 4:
+            return True    # its status may just be behind: decide nothing yet
+        self.log(f"Spotify didn't switch you to \"{v['fr']['title']}\": trying again")
+        self.player.play(dict(v["fr"], context_uri=None))   # if this fails, the next check tries again
+        v["tries"] += 1
+        v["at"] = self.me["our_play_at"] = time.time()
+        return True
+
     AWAY_AFTER = 120     # seconds paused before "you stopped listening"
+    FINISH_MS = 15000    # let a song finish if this little of it is left when they change song
     OFFLINE_AFTER = 90   # seconds stopped before it counts as "offline" (ignores short pauses)
 
     def _check_alerts(self, data):
@@ -1476,6 +1858,11 @@ class Engine:
                 continue
             if fr["is_playing"]:
                 self.stopped_since.pop(fid, None)
+                if fid in self.offline and not first and fr["title"] == LOADING:   # name the song if we can
+                    waits = self.__dict__.setdefault("_title_wait", {})
+                    if now_t - waits.setdefault(fid, now_t) < 30:
+                        continue
+                self.__dict__.get("_title_wait", {}).pop(fid, None)
                 if fid in self.offline and not first:
                     self._push(f"{fr['name']} is listening",
                                f"{fr['name']} started listening: {fr['title']} - {fr['artist']}",
@@ -1491,6 +1878,12 @@ class Engine:
         self.was_playing = {fid: fr["is_playing"] for fid, fr in data.items()}
 
     def _push(self, title, msg, url):
+        if getattr(self, "_looping", False):   # sending can take 10s: never hold up the main loop
+            threading.Thread(target=self._push_now, args=(title, msg, url), daemon=True).start()
+        else:
+            self._push_now(title, msg, url)
+
+    def _push_now(self, title, msg, url):
         try:
             send_push(self.settings["ntfy_topic"], title, msg, url)
             self.log(f"notification sent: {title}")
@@ -1500,7 +1893,8 @@ class Engine:
 
     def _step_safe(self):
         try:
-            self._step()
+            with self.step_lock:
+                self._step()
         except RateLimited as e:
             self.status = str(e)
             self.log_err("switching songs", e)
@@ -1517,38 +1911,78 @@ class Engine:
             return   # you paused (or stopped listening): don't start music on you
         uri = fr["uri"]
         ts = fr.get("timestamp") or 0
-        if uri != f["played"] and ts and f.get("played_ts") and ts < f["played_ts"]:
-            return  # feed briefly showed an older song again; ignore it
         now = time.time()
+        if uri != f["played"] and ts and f.get("played_ts") and ts < f["played_ts"]:
+            # The feed sometimes shows an older song again for a moment. If it sticks, it's real.
+            if (f.get("older") or [None])[0] != uri:
+                f["older"] = [uri, now]
+            if now - f["older"][1] < 10:
+                return
+        else:
+            f["older"] = None
         if fr["is_playing"]:
             f["stopped_since"] = None
             f["armed"] = True          # they're live: the offline action may run once when they stop
-            if uri != f["played"]:
+            dur = fr.get("duration_ms") or 0
+            if uri == f["played"] and not f.get("played_dur"):
+                f["played_dur"] = dur     # song details arrived after we started it
+            # On repeat: same song, but it started again about one song length later
+            again = bool(uri == f["played"] and f.get("waiting") and ts and f.get("played_ts")
+                         and ts - f["played_ts"] >= max(0.8 * dur, 30000))
+            if uri != f["played"] or again:
                 # Skipping fast? Wait until they settle on a song (seen twice, 2s apart) so you
                 # don't get dragged through songs they've already skipped past.
-                if f.get("played_at") and now - f["played_at"] < 20:
+                if f.get("played_at") and now - f["played_at"] < 20 and not again:
                     if f.get("candidate") != uri:
                         f.update(candidate=uri, candidate_at=now)
                         return
                     if now - f["candidate_at"] < 2:
                         return
                 f["candidate"] = None
+                started = dict(played=uri, played_ts=ts, played_dur=dur, queued=None, pending=None, waiting=False,
+                               verify=None)
                 try:
                     before = self.player.my_state()
-                    self.log(f"{fr['name']} -> \"{fr['title']}\": switching you ({self.settings['switch']}); "
-                             f"you were on {self.feed_title(before['uri'])}, "
-                             f"{int(before['left']/1000)}s left")
                 except Exception:
-                    self.log(f"{fr['name']} -> \"{fr['title']}\": switching you")
+                    before = {"playing": False, "uri": None, "left": 0}
+                looked = time.time()
+                if (f["played"] and before["uri"] == f["played"] and not before["playing"] and not f.get("waiting")
+                        and not self._their_song_ran_out() and now - self.me["our_play_at"] >= 8):
+                    return   # you just paused: _check_me takes it from here
+                if not f["played"] and not f.get("asked") and not before["playing"]:
+                    # Listen Along just restarted (an update, say) and you aren't playing anything: stay quiet
+                    self.me.update(user_paused=True, paused_since=now)
+                    self.log("started while you're not playing: listen along won't start songs on you until you press play")
+                    self.status = f"Press play in Spotify to join {fr['name']}."
+                    return
+                if before["uri"] == uri and before["playing"] and not again:
+                    self.log(f"{fr['name']} -> \"{fr['title']}\": you're already on it")
+                    f.update(started, played_at=time.time() - max(0, dur - before["left"]) / 1000)
+                    self.status = f"With {fr['name']}: {fr['title']}"
+                    return
+                ending = before["playing"] and before["uri"] == f["played"] and 900 < before["left"] <= self.FINISH_MS
+                f["finishing"] = bool(ending and before["left"] > self._no_later_check())
+                if f["finishing"]:   # keep checking meanwhile, in case they skip again or you pause
+                    self.status = f"Letting your song finish, then {fr['title']}"
+                    return
+                self.log(f"{fr['name']} -> \"{fr['title']}\": switching you ({self.settings['switch']}); "
+                         f"you were on {self.feed_title(before['uri'])}, {int(before['left'] / 1000)}s left")
+                # You run a few seconds behind them: let the end of the song play out instead of cutting it off
+                if ending:
+                    time.sleep((before["left"] - 900) / 1000)
                 self.me["our_play_at"] = time.time()
                 self.player.play(fr)
+                self.me["our_play_at"] = time.time()
                 self._sample_after_play(uri, fr["name"])
-                f.update(played=uri, played_ts=ts, played_at=time.time(), played_dur=fr.get("duration_ms") or 0,
-                         queued=None, pending=None, waiting=False)
+                f.update(started, played_at=time.time())
+                if before["uri"] and before["uri"] != uri:
+                    f["verify"] = {"fr": fr, "before": before["uri"], "at": time.time(), "tries": 0,
+                                   "ends": looked + before["left"] / 1000 if before["playing"] else 0}
                 self.status = f"With {fr['name']}: {fr['title']}"
             return
         # Friend stopped / closed Spotify. Short pauses (e.g. while skipping) don't count.
         f["candidate"] = None
+        f["finishing"] = False
         since = f.get("stopped_since") or now
         f["stopped_since"] = since
         if f["pending"] and f["pending"]["uri"] == uri:
@@ -1559,6 +1993,9 @@ class Engine:
         if f["played"] and now - since < self.OFFLINE_AFTER:
             return
         f["armed"] = False
+        if self.settings["offline"] == "none":
+            self.status = f"{fr['name']} isn't listening right now. You'll join in when they start again."
+            return
         if self.settings["offline"] == "now":
             if uri != f["played"]:
                 self.log(f"{fr['name']} offline 90s+: switching you to their last song \"{fr['title']}\"")
@@ -1583,19 +2020,30 @@ class Engine:
         if self.player.mode == "desktop":
             self.status = f"{fr['name']} is offline (queueing needs Premium + the Web API)."
             return
-        if time.time() - getattr(self, "_last_end_check", 0) < 20:
+        if time.time() < getattr(self, "_next_end_check", 0):
             return
-        self._last_end_check = time.time()
         playing, left = self.player.remaining()
-        if not playing or left <= (POLL_SECONDS + 1) * 1000:
-            if playing:
-                time.sleep(max(0, left - 300) / 1000)
+        self._next_end_check = time.time() + min(max(left / 1000 - POLL_SECONDS, 0), 20) if playing else time.time() + 20
+        if playing and left <= (POLL_SECONDS + 1) * 1000:   # never start music while you're paused
+            time.sleep(max(0, left - 300) / 1000)
             self.log(f"your song ended: playing {fr['name']}'s last song \"{fr['title']}\"")
             self.player.play(fr)
             self.follow.update(played=fr["uri"], pending=None, armed=False)
             self.status = f"Your song ended. Now: {fr['title']} ({fr['name']}'s last song)"
 
+    def _stats_cached(self):
+        """The page asks every 3 seconds; adding up months of stats that often is slow on a phone."""
+        hit = getattr(self, "_stats_hit", None)
+        if not hit or time.time() - hit[0] >= 20:
+            try:
+                hit = self._stats_hit = (time.time(), self.stats_summary())
+            except RuntimeError:   # the main loop added a song while we were counting
+                if not hit:
+                    raise
+        return hit[1]
+
     def snapshot(self):
+        you, stats = self._you_card(), self._stats_cached()   # not under the lock: the main loop needs it
         with self.lock:
             fl = sorted(self.friends.values(), key=lambda x: (x["id"] not in self.settings["pins"], not x["is_playing"], -x["timestamp"]))
             return {"friends": fl, "pins": self.settings["pins"], "profiles": True, "following": self.follow["id"], "status": self.status,
@@ -1607,8 +2055,8 @@ class Engine:
                     "update": getattr(self, "update_available", None),
                     "alive_s": round(time.time() - getattr(self, "heartbeat", time.time())),
                     "uptime_s": round(time.time() - getattr(self, "started_at", time.time())),
-                    "you": self._you_card(), "switch": self.settings["switch"], "stats": self.stats_summary(), "save_off": self.settings["save_off"],
-                    "playlists": self.settings["playlists"], "events": list(self.events),
+                    "you": you, "switch": self.settings["switch"], "stats": stats, "save_off": self.settings["save_off"],
+                    "playlists": self.settings["playlists"], "events": self.events[-self.LOG_SHOWN:],
                     "topic": self.settings["ntfy_topic"], "phone_url": self.phone_url}
 
 
@@ -1684,7 +2132,7 @@ code{background:var(--bg);border:1px solid var(--line);padding:1px 6px;border-ra
 .top li{margin:4px 0;font-size:13.5px}.top{padding-left:20px;margin:4px 0}
 table.st{width:100%;border-collapse:collapse;font-size:13px}table.st td,table.st th{padding:7px 4px;text-align:left;border-bottom:1px solid var(--line)}
 table.st th{color:var(--dim);font-weight:600}
-pre#ev{white-space:pre-wrap;font-size:12px;color:var(--dim);margin:0;max-height:60vh;overflow:auto}
+pre#ev{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;color:var(--dim);margin:0;max-height:60vh;overflow:auto}
 footer{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0 6px}
 </style><script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script></head>
@@ -1713,11 +2161,11 @@ footer{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0 6px}
 <p class="s">Counts friends with saving on (&#128190;). A play counts after 20 seconds on a song.</p></div></details>
 <details class="card"><summary>Listen along settings</summary><div class="in">
 <div class="set"><span>When they go offline</span><select id="off" onchange="api('/api/offline',{mode:this.value}).then(draw)">
-<option value="queue">Play their last song after mine</option><option value="now">Switch to it straight away</option></select></div>
+<option value="none">Leave my music alone</option><option value="queue">Play their last song after mine</option><option value="now">Switch to it straight away</option></select></div>
 <div class="set"><span>Switch songs by</span><select id="sw" onchange="api('/api/switch',{method:this.value}).then(draw)">
-<option value="direct">Direct (A)</option><option value="pause">Pause, then play (B)</option><option value="queue">Queue and skip (C)</option></select></div>
+<option value="direct">Direct (A)</option><option value="pause">Pause, then play (B)</option></select></div>
 <label class="chk"><input type="checkbox" id="park" onchange="api('/api/park',{on:this.checked}).then(draw)">
-<span>When I stop listening (paused 2 min), leave their last song as my last played</span></label>
+<span>When I stop while on one of their songs (paused 2 min), leave their last song as my last played</span></label>
 <div class="set"><span>Play it for</span><select id="psec" onchange="api('/api/park_secs',{secs:this.value}).then(draw)">
 <option value="0">An instant (quietest)</option><option value="1">1 second</option><option value="3">3 seconds</option>
 <option value="10">10 seconds</option><option value="31">31 seconds (real play)</option></select></div></div></details>
@@ -1730,7 +2178,8 @@ footer{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0 6px}
 <button onclick="api('/api/recap_now',{}).then(draw)">Send recap now</button></div></div></details>
 <details class="card"><summary>Other devices</summary><div class="in"><p class="s" style="margin-top:0">On the same Wi-Fi as the computer running Listen Along: scan this, then add it to your home screen.</p>
 <div id="qr"></div><p class="s" id="pu" style="word-break:break-all"></p></div></details>
-<details class="card"><summary>Debug log</summary><div class="in"><pre id="ev"></pre></div></details>
+<details class="card"><summary>Debug log</summary><div class="in">
+<button class="wide" id="svlog" onclick="saveLog()">Save log to Downloads</button><p class="s" id="svmsg" role="status">Saves the full log as a text file you can attach to a chat.</p><pre id="ev"></pre></div></details>
 <footer><button onclick="doRestart()">Restart Listen Along</button></footer>
 <script>
 const SHELL=!!window.LA_SHELL;const BASE=SHELL?'http://127.0.0.1:8777':'';
@@ -1741,6 +2190,11 @@ if(SHELL&&_h.get('k')&&history.replaceState)history.replaceState(null,'',locatio
 if('serviceWorker' in navigator){navigator.serviceWorker.register('sw.js').catch(()=>{})}let qrDone=false;
 async function api(p,b){const r=await fetch(BASE+p+'?k='+encodeURIComponent(K||''),b?{method:'POST',body:JSON.stringify(b)}:{});
  if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}
+async function saveLog(){const m=document.getElementById('svmsg');m.textContent='Saving...';let r;
+ try{r=await api('/api/savelog',{})}catch(e){m.textContent="Couldn't save it. Is Listen Along running and up to date?";return}
+ if(!r.saved){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([r.text],{type:'text/plain;charset=utf-8'}));a.download=r.name;
+  document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000)}
+ m.textContent=(r.saved?'Saved to your Downloads folder: ':'Downloaded by your browser: ')+r.name}
 const START_URL='intent:#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;package=com.termux;end';
 function setDown(on,why){const pill=document.getElementById('pill'),d=document.getElementById('down');
  if(!on){d.innerHTML='';return}
@@ -1999,6 +2453,9 @@ def make_handler(engine, key):
                 engine.log("restart requested from the page")
                 self._ok({"ok": True, "msg": restart_self()})
                 return
+            elif p == "/api/savelog":
+                self._ok(engine.save_log(self.client_address[0] == "127.0.0.1"))
+                return
             elif p == "/api/toggle" and body.get("key") in ("moments", "recap"):
                 engine.settings.set(body["key"], bool(body.get("on")))
             elif p == "/api/recap_now":
@@ -2064,11 +2521,14 @@ def main():
     feed.fallback = player.official_track if player.me else None
     feed.official_get = (lambda path: player.me.call("GET", path)[1]) if player.me else None
     engine = Engine(feed, player, Settings())
+    feed.log = engine.log
+    feed.report_fields(engine.log)
     engine.start()
 
     key_file = APP_DIR / ".listen_along_key"
     key = key_file.read_text().strip() if key_file.exists() else secrets.token_urlsafe(9)
     key_file.write_text(key)
+    engine.key = key
 
     host = "127.0.0.1" if local_only else "0.0.0.0"
     server = ThreadingHTTPServer((host, port), make_handler(engine, key))

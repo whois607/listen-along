@@ -6,12 +6,12 @@ Runs on a Windows/Mac/Linux PC or on an Android phone (via Termux), with a web p
 
 ## Features
 
-- **Listen along**: their new song starts for you from the top, so you're in sync from each song change. Handles skipping, pauses and Spotify's autoplay sneaking in between songs.
+- **Listen along**: their new song starts for you from the top, so you're in sync from each song change. Handles skipping, pauses, song changes Spotify loses, and autoplay sneaking in between songs.
 - **Respects you**: pause Spotify and it stops starting songs on you until you press play.
-- **When they go offline**: queue or switch to their last song.
-- **Last played**: when you stop listening, it leaves their last song as your last played (with a self-check that keeps it matched).
+- **When they go offline**: your music is left alone. If you prefer, it can queue or switch to their last song.
+- **Last played**: when you stop while on one of their songs, it leaves their last song as your last played (with a self-check that keeps it matched).
 - **Notifications** (free [ntfy](https://ntfy.sh) app): friend started listening, went offline, "sync moments" when you both land on the same song, and a weekly recap.
-- **Playlists**: every song a friend plays (20 seconds or more) is saved to a private playlist named after them.
+- **Playlists**: every song a friend plays (20 seconds or more) is saved to a private playlist named after them. Songs that can't be saved right away are saved later.
 - **Stats and graphs**: listening time, time together (same song / different songs), by day and by hour, top artists and songs, songs you shared most.
 - **Installable app page**, one-tap **Install update**, a health line, a watchdog, and crash-safe settings.
 
@@ -48,7 +48,7 @@ Mac and Linux: `pip install spotify_monitor`, then `spotify_monitor --import-bro
 
 ## Using it
 - Tap **Listen along** on a friend. The bell turns on notifications, and 💾 turns playlist saving on or off.
-- **Switch songs by**: if you ever hear a stray song between theirs, try the other methods.
+- **Switch songs by**: if you ever hear a stray song between theirs, try the other method.
 - The **Debug log** at the bottom shows exactly what it did and why.
 - Phone and PC each keep their own settings and stats. Run one at a time.
 

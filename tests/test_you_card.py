@@ -13,6 +13,7 @@ class F:
 e=la.Engine(F(),P(),la.Settings())
 e.friends={"u":{"id":"u","name":"Sam","uri":"spotify:track:MP","title":"Microplastics","artist":"Ashnikko","is_playing":False}}
 print("friend picked with no follow:", e._park_friend_id())
+e.follow.update(id="u", played="spotify:track:MP")
 e._check_me()                                  # sees you playing Microplastics, remembers it
 state.update(playing=False, uri=None)          # Spotify goes idle: reports nothing
 e.my_cache=None; e.me["checked"]=0; e._check_me()

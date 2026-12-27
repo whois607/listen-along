@@ -67,7 +67,7 @@ code{background:var(--bg);border:1px solid var(--line);padding:1px 6px;border-ra
 .top li{margin:4px 0;font-size:13.5px}.top{padding-left:20px;margin:4px 0}
 table.st{width:100%;border-collapse:collapse;font-size:13px}table.st td,table.st th{padding:7px 4px;text-align:left;border-bottom:1px solid var(--line)}
 table.st th{color:var(--dim);font-weight:600}
-pre#ev{white-space:pre-wrap;font-size:12px;color:var(--dim);margin:0;max-height:60vh;overflow:auto}
+pre#ev{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;color:var(--dim);margin:0;max-height:60vh;overflow:auto}
 footer{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0 6px}
 </style><script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script></head>
@@ -96,11 +96,11 @@ footer{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0 6px}
 <p class="s">Counts friends with saving on (&#128190;). A play counts after 20 seconds on a song.</p></div></details>
 <details class="card"><summary>Listen along settings</summary><div class="in">
 <div class="set"><span>When they go offline</span><select id="off" onchange="api('/api/offline',{mode:this.value}).then(draw)">
-<option value="queue">Play their last song after mine</option><option value="now">Switch to it straight away</option></select></div>
+<option value="none">Leave my music alone</option><option value="queue">Play their last song after mine</option><option value="now">Switch to it straight away</option></select></div>
 <div class="set"><span>Switch songs by</span><select id="sw" onchange="api('/api/switch',{method:this.value}).then(draw)">
-<option value="direct">Direct (A)</option><option value="pause">Pause, then play (B)</option><option value="queue">Queue and skip (C)</option></select></div>
+<option value="direct">Direct (A)</option><option value="pause">Pause, then play (B)</option></select></div>
 <label class="chk"><input type="checkbox" id="park" onchange="api('/api/park',{on:this.checked}).then(draw)">
-<span>When I stop listening (paused 2 min), leave their last song as my last played</span></label>
+<span>When I stop while on one of their songs (paused 2 min), leave their last song as my last played</span></label>
 <div class="set"><span>Play it for</span><select id="psec" onchange="api('/api/park_secs',{secs:this.value}).then(draw)">
 <option value="0">An instant (quietest)</option><option value="1">1 second</option><option value="3">3 seconds</option>
 <option value="10">10 seconds</option><option value="31">31 seconds (real play)</option></select></div></div></details>
@@ -113,7 +113,8 @@ footer{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0 6px}
 <button onclick="api('/api/recap_now',{}).then(draw)">Send recap now</button></div></div></details>
 <details class="card"><summary>Other devices</summary><div class="in"><p class="s" style="margin-top:0">On the same Wi-Fi as the computer running Listen Along: scan this, then add it to your home screen.</p>
 <div id="qr"></div><p class="s" id="pu" style="word-break:break-all"></p></div></details>
-<details class="card"><summary>Debug log</summary><div class="in"><pre id="ev"></pre></div></details>
+<details class="card"><summary>Debug log</summary><div class="in">
+<button class="wide" id="svlog" onclick="saveLog()">Save log to Downloads</button><p class="s" id="svmsg" role="status">Saves the full log as a text file you can attach to a chat.</p><pre id="ev"></pre></div></details>
 <footer><button onclick="doRestart()">Restart Listen Along</button></footer>
 <script>
 const SHELL=!!window.LA_SHELL;const BASE=SHELL?'http://127.0.0.1:8777':'';
@@ -124,6 +125,11 @@ if(SHELL&&_h.get('k')&&history.replaceState)history.replaceState(null,'',locatio
 if('serviceWorker' in navigator){navigator.serviceWorker.register('sw.js').catch(()=>{})}let qrDone=false;
 async function api(p,b){const r=await fetch(BASE+p+'?k='+encodeURIComponent(K||''),b?{method:'POST',body:JSON.stringify(b)}:{});
  if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}
+async function saveLog(){const m=document.getElementById('svmsg');m.textContent='Saving...';let r;
+ try{r=await api('/api/savelog',{})}catch(e){m.textContent="Couldn't save it. Is Listen Along running and up to date?";return}
+ if(!r.saved){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([r.text],{type:'text/plain;charset=utf-8'}));a.download=r.name;
+  document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000)}
+ m.textContent=(r.saved?'Saved to your Downloads folder: ':'Downloaded by your browser: ')+r.name}
 const START_URL='intent:#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;package=com.termux;end';
 function setDown(on,why){const pill=document.getElementById('pill'),d=document.getElementById('down');
  if(!on){d.innerHTML='';return}
