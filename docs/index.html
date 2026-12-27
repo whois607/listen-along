@@ -96,11 +96,11 @@ footer{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0 6px}
 <p class="s">Counts friends with saving on (&#128190;). A play counts after 20 seconds on a song.</p></div></details>
 <details class="card"><summary>Listen along settings</summary><div class="in">
 <div class="set"><span>When they go offline</span><select id="off" onchange="api('/api/offline',{mode:this.value}).then(draw)">
-<option value="queue">Play their last song after mine</option><option value="now">Switch to it straight away</option></select></div>
+<option value="none">Leave my music alone</option><option value="queue">Play their last song after mine</option><option value="now">Switch to it straight away</option></select></div>
 <div class="set"><span>Switch songs by</span><select id="sw" onchange="api('/api/switch',{method:this.value}).then(draw)">
-<option value="direct">Direct (A)</option><option value="pause">Pause, then play (B)</option><option value="queue">Queue and skip (C)</option></select></div>
+<option value="direct">Direct (A)</option><option value="pause">Pause, then play (B)</option></select></div>
 <label class="chk"><input type="checkbox" id="park" onchange="api('/api/park',{on:this.checked}).then(draw)">
-<span>When I stop listening (paused 2 min), leave their last song as my last played</span></label>
+<span>When I stop while on one of their songs (paused 2 min), leave their last song as my last played</span></label>
 <div class="set"><span>Play it for</span><select id="psec" onchange="api('/api/park_secs',{secs:this.value}).then(draw)">
 <option value="0">An instant (quietest)</option><option value="1">1 second</option><option value="3">3 seconds</option>
 <option value="10">10 seconds</option><option value="31">31 seconds (real play)</option></select></div></div></details>

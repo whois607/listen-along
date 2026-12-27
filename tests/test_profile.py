@@ -30,7 +30,7 @@ fail[0]=True; e._profiles.clear(); q=e.profile(fid); assert q["playlists"] is No
 srv=la.ThreadingHTTPServer(("127.0.0.1",8793),la.make_handler(e,"K")); threading.Thread(target=srv.serve_forever,daemon=True).start()
 from playwright.sync_api import sync_playwright
 with sync_playwright() as pw:
-    b=pw.chromium.launch(executable_path="/usr/bin/google-chrome"); pg=b.new_page(viewport={"width":412,"height":900},device_scale_factor=2)
+    b=pw.chromium.launch(executable_path=next((p for p in ("/usr/bin/google-chrome","/opt/pw-browsers/chromium") if os.path.exists(p)),None)); pg=b.new_page(viewport={"width":412,"height":900},device_scale_factor=2)
     errs=[]; pg.on("pageerror",lambda x: errs.append(str(x))); pg.route("**/cdnjs*/**",lambda r:r.abort())
     pg.goto("http://127.0.0.1:8793/?k=K"); pg.wait_for_timeout(900); pg.screenshot(path=f"{TMP}/p0.png")
     pg.click(".nm"); pg.wait_for_timeout(800); pg.screenshot(path=f"{TMP}/p1.png")
