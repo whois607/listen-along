@@ -55,8 +55,9 @@ from spotify_sidebar import Account, SpotifyError, http, load_client_id  # noqa:
 spotify_sidebar.SCOPES_ME = ("user-read-playback-state user-modify-playback-state user-read-currently-playing "
                              "playlist-read-private playlist-modify-private playlist-modify-public")
 
-VERSION = "2.4.2"
+VERSION = "2.4.3"
 WHATS_NEW = [
+    "Friends listening in a Spotify Jam now show as 'In a Spotify Jam'.",
     "'Somewhere else in Spotify' is gone: more kinds of source are named, and any that still aren't show their type and go in the Debug log.",
     "Fixes: smoother song changes (no restarts, no chopped endings, no stray songs in between), and song changes that got lost are sent again.",
     "Your queue is left alone. When a friend goes offline nothing is queued unless you choose it in Listen along settings, and pausing your own music never swaps it for theirs. 'Queue and skip' is gone.",
@@ -310,8 +311,9 @@ class Feed:
         if kind != self.UNKNOWN:
             return {"kind": kind, "name": ""}
         safe = re.sub(r"^(spotify:user:)[^:]+", r"\1(name hidden)", ctx)
-        if safe not in self.unknown:
-            self.unknown.add(safe)
+        sort = re.sub(r"[A-Za-z0-9]{22,}", "ID", safe)   # one report per type, not per list
+        if sort not in self.unknown:
+            self.unknown.add(sort)
             if self.log:
                 self.log(f"unknown source type, please report this line: {safe}")
         words = [w.replace("-", " ") for w in safe.split(":")[1:] if re.fullmatch(r"[a-z]+(-[a-z]+)*", w)]
@@ -326,6 +328,8 @@ class Feed:
             return "Spotify mix made for them"
         if re.match(r"spotify:user:[^:]+:collection:", ctx):
             return "Their library"
+        if ctx.startswith("spotify:list:jam-list:"):
+            return "In a Spotify Jam"
         if ctx.startswith("spotify:list:") and cls._list_artist(ctx):
             return "Artist page"
         if re.fullmatch(r"spotify:user:[^:]+", ctx):

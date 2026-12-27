@@ -84,6 +84,18 @@ def known_special_addresses_are_named():
     assert info(f, "spotify:user:zed:collection:album:x")["kind"] == "Their library"
 
 
+def jam_is_named():
+    c = info(feed(), "spotify:list:jam-list:" + "0a1b" * 8)     # seen on a real phone, December 2026
+    assert c["kind"] == "In a Spotify Jam" and not c["name"], c
+
+
+def each_unknown_type_is_logged_once():
+    f, log = feed(), []; f.log = log.append
+    for n in "123":
+        info(f, "spotify:list:mystery-list:" + n * 32)
+    assert len(log) == 1, log
+
+
 def unknown_sources_say_what_type_they_are():
     c = info(feed(), "spotify:list:fresh-picks:" + "b2" * 11)
     assert "list" in c["name"] and "fresh picks" in c["name"] and "b2b2" not in c["name"], c
@@ -102,5 +114,6 @@ def unknown_sources_are_logged_once_without_usernames():
 cases(playlist_name_survives_failed_lookups, album_name_without_developer_app, kind_shows_even_if_every_lookup_fails,
       artist_name_shows, old_style_playlist_address, unknown_sources_still_say_something,
       source_missing_for_one_check_is_remembered, no_source_at_all_says_so, failed_lookup_is_retried_soon,
-      known_special_addresses_are_named, unknown_sources_say_what_type_they_are,
+      known_special_addresses_are_named, jam_is_named, each_unknown_type_is_logged_once,
+      unknown_sources_say_what_type_they_are,
       unknown_sources_are_logged_once_without_usernames)
