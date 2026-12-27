@@ -52,7 +52,7 @@ Build new things in this style from the start. If a project has its own CLAUDE.m
 - **Folding card**: `<details class="card">` with a bold summary and a chevron on the right. Use for stats, settings, debug and anything not needed every visit.
 - **Buttons**: pill shape (radius 999px), 1px `--line` border, transparent fill, `--text` label. Primary = filled `--accent` with dark text (`#0d1117`). A full-width primary button for the one main action on a screen. Minimum touch height 44px (48px on phone forms). Buttons in a row sit in a wrapping flex row with an 8px gap.
 - **Status pill**: rounded, 1px border, a coloured dot then short text: green "checked 4s ago", amber "Stale", red "Not running". Always top right.
-- **Badge**: small filled pill next to a heading, for example "In sync with amarlie".
+- **Badge**: small filled pill next to a heading, for example "In sync with Sam".
 - **Banner**: a card tinted by its status colour, bold one-line title, one or two lines of `--dim` explanation, then the action button. Use it for updates, errors, "what's new" and "not running".
 - **Inputs and selects**: `--panel` fill (or a shade darker), 1px `--line` border, radius 10px, 44px high. Checkboxes as labelled rows, the whole row tappable.
 - **Bottom sheet** (phone): for install guides and longer choices. Slides up, radius 16px on the top corners, dim the page behind.
