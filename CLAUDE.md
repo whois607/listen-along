@@ -47,6 +47,8 @@ in tests, commits or issues. Never print the cookie or key.
   played, only if they stopped on a song listen along gave them (never over their own music).
 - **App page**: Firefox on Android only installs HTTPS pages as a standalone app, so the page is hosted on Pages and
   calls `http://127.0.0.1:8777` with a private key (CORS allows `*.github.io`).
+- **Field report** (`Feed.report_fields`): logs the names and types of fields Spotify sends, once each. Never log what's
+  in them, usernames, or anything from login replies.
 - **Profiles**: public playlists are only fetched when a profile is opened, never in the background. Playlists that go
   private are not archived. Recent songs carry no play times. Keep it that way.
 

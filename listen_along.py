@@ -55,8 +55,9 @@ from spotify_sidebar import Account, SpotifyError, http, load_client_id  # noqa:
 spotify_sidebar.SCOPES_ME = ("user-read-playback-state user-modify-playback-state user-read-currently-playing "
                              "playlist-read-private playlist-modify-private playlist-modify-public")
 
-VERSION = "2.4.3"
+VERSION = "2.4.4"
 WHATS_NEW = [
+    "The Debug log now lists which kinds of data Spotify sends (names of fields only, never what's in them), to see what else Listen Along could use.",
     "Friends listening in a Spotify Jam now show as 'In a Spotify Jam'.",
     "'Somewhere else in Spotify' is gone: more kinds of source are named, and any that still aren't show their type and go in the Debug log.",
     "Fixes: smoother song changes (no restarts, no chopped endings, no stray songs in between), and song changes that got lost are sent again.",
@@ -149,6 +150,67 @@ class Feed:
         self.names = {}            # user uri -> display name (from buddylist)
         self.names_at = 0.0
         self.tracks = {}           # track uri -> {"title","artist","duration_ms"}
+
+    # What the friend feed is known to send and the app already uses
+    USED = {"entities[].userEntity.uri", "entities[].followEntity.uri"} | {
+        f"entities[].{who}.activity.{x}" for who in ("userEntity", "followEntity")
+        for x in ("entityUri", "timestamp", "isPlaying", "contextUri")}
+
+    def report_fields(self, log):
+        """List the fields Spotify sends in the debug log, once each: names and types only, never what's in them."""
+        found, count = {}, {}
+
+        def hook(reply, *a, **k):
+            try:
+                url = urlparse(reply.url)
+                if "token" in url.path or url.netloc.startswith("accounts."):
+                    return   # login replies are none of this feature's business
+                feed = reply.url.split("?")[0] == sm.SPOTIFY_LISTENING_ACTIVITY_URL
+                where = "friend feed" if feed else self._endpoint(url, reply.request)
+                count[where] = count.get(where, 0) + 1
+                if reply.status_code != 200 or count[where] > (500 if feed else 20) or len(reply.content) > 500_000:
+                    return
+                fields = {}
+                self._fields(reply.json(), "", fields)
+                seen = found.setdefault(where, set())
+                new = [f"{n} ({t})" for n, t in sorted(fields.items()) if n not in seen and not (feed and n in self.USED)]
+                used = [n.rsplit(".", 1)[-1] for n in sorted(fields) if n not in seen and feed and n in self.USED]
+                seen.update(fields)
+                if used:
+                    log(f"Spotify's {where} sends, already used: {', '.join(dict.fromkeys(used))}"
+                        + ("" if new else ". Nothing else."))
+                for i in range(0, len(new), 40):
+                    log(f"Spotify's {where} sends{', not used' if feed else ''}: {', '.join(new[i:i + 40])}")
+            except Exception:
+                pass   # only a curiosity: never get in the way of the reply itself
+        sm.SESSION.hooks["response"] = [hook]
+
+    @staticmethod
+    def _endpoint(url, request):
+        """A readable name for an address, without ids or usernames."""
+        parts, out = [x for x in url.path.split("/") if x], []
+        for i, x in enumerate(parts):
+            private = i and parts[i - 1] in ("profile", "user", "users") or not re.fullmatch(r"[a-z][a-z-]*|v\d+", x)
+            out.append("ID" if private else x)
+        try:   # the web player asks for everything at one address and names the question
+            asked = parse_qs(url.query).get("operationName", [""])[0] or json.loads(request.body or b"{}").get("operationName", "")
+        except Exception:
+            asked = ""
+        return "/".join(out) + (f" [{asked}]" if re.fullmatch(r"[A-Za-z]{1,40}", str(asked)) else "")
+
+    def _fields(self, x, path, out, depth=0):
+        if isinstance(x, dict) and depth < 12:
+            people = {u.split(":")[-1] for u in list(self.names)} | set(list(self.names.values()))
+            for k, v in x.items():   # some replies use ids or usernames as field names
+                plain = re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_-]{0,39}", k) and k not in people and not re.search(r"\d{3}", k)
+                self._fields(v, f"{path}.{k if plain else '(id)'}".lstrip("."), out, depth + 1)
+        elif isinstance(x, list) and x and depth < 12:
+            for v in x[:50]:
+                self._fields(v, path + "[]", out, depth + 1)
+        elif path:
+            kind = {bool: "yes/no", int: "number", float: "number", str: "text", list: "list", dict: "group"}.get(type(x), "empty")
+            if out.get(path) in (None, "empty"):
+                out[path] = kind
 
     def token(self):
         return sm.spotify_get_access_token_from_sp_dc(self.cookie)
@@ -2378,6 +2440,7 @@ def main():
     feed.official_get = (lambda path: player.me.call("GET", path)[1]) if player.me else None
     engine = Engine(feed, player, Settings())
     feed.log = engine.log
+    feed.report_fields(engine.log)
     engine.start()
 
     key_file = APP_DIR / ".listen_along_key"
