@@ -10,3 +10,5 @@ listen_along.prev.py
 *.tmp
 log.txt
 __pycache__/
+phone_login.env
+ListenAlongPhone/
