@@ -29,7 +29,7 @@ def lost_command_from_a_song_under_another_id():
 
 
 def one_server_error_does_not_turn_playback_off():
-    sp = Spotify(); e = setup(sp, AB)
+    sp = Spotify(dur=90); e = setup(sp, AB)
     run(e, 50, [(25, lambda: sp.fail_plays.extend([(502, "Bad gateway")] * 2))])
     assert e.player.mode == "official app", "gave up on the Web API until a restart"
     on(sp, "B")
@@ -55,7 +55,7 @@ def pausing_yourself_still_works():
 
 def status_hiccup_does_not_skip_a_song():
     """Spotify briefly reports nothing playing, just as they change song."""
-    sp = Spotify(); e = setup(sp, AB); sp.blips = [(28, 38)]
+    sp = Spotify(dur=90); e = setup(sp, AB); sp.blips = [(28, 38)]
     run(e, 55); on(sp, "B")
 
 
@@ -76,7 +76,7 @@ def song_on_repeat_plays_again():
 
 
 def older_time_on_a_new_song_is_not_ignored_forever():
-    sp = Spotify(); e = setup(sp, AB, ts={1: -500})
+    sp = Spotify(dur=90); e = setup(sp, AB, ts={1: -500})
     run(e, 58); on(sp, "B")
 
 

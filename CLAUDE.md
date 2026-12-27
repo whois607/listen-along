@@ -48,8 +48,8 @@ in tests, commits or issues. Never print the cookie or key.
 - **App page**: Firefox on Android only installs HTTPS pages as a standalone app, so the page is hosted on Pages and
   calls `http://127.0.0.1:8777` with a private key (CORS allows `*.github.io`). Confirmed working on the user's phone.
   It shows the page from `main`, so page changes on a branch only appear at the local address.
-- **Field report** (`Feed.report_fields`): logs the names and types of fields Spotify sends, once each. Never log what's
-  in them, usernames, or anything from login replies.
+- **Field report** (`Feed.report_fields`): logs the names and types of friend feed fields, once each, never contents or
+  usernames. Checked on a real phone (December 2026): the feed sends only what the app already uses.
 - **Profiles**: public playlists are only fetched when a profile is opened, never in the background. Playlists that go
   private are not archived. Recent songs carry no play times. Keep it that way.
 
@@ -67,6 +67,7 @@ in tests, commits or issues. Never print the cookie or key.
 - Spotify answers some playback commands with non-JSON text and a 200: that is success (`http` in `listen_along.py`,
   since updates don't replace `spotify_sidebar.py`).
 - One 5xx, timeout or "Restriction violated" must not switch to desktop mode, which lasts until a restart.
+- After a restart, don't start music unless the user is already playing (`follow["asked"]` = they tapped Listen along).
 - A song running out, or a status hiccup, isn't the user pausing.
 - Settings are saved through a temp file plus `.bak`; a half-written file once risked losing everything.
 

@@ -16,12 +16,21 @@ def slow_song_details_do_not_delay_the_feed():
         {"user": {"uri": f"spotify:user:u{i}"}, "track": {"uri": f"spotify:track:t{i}", "context": {"uri": f"spotify:playlist:p{i}"}},
          "isPlaying": True, "timestamp": 5} for i in range(6)]}
     f = la.Feed("c"); f.token = lambda: "T"; f._refresh_names = lambda tok: None
+    f.names_at = 1   # not the first check after starting, which may wait longer
     t = real_time(); d = f.read(); took = real_time() - t
     assert len(d) == 6 and took < 2.5, f"reading 6 friends took {took:.1f}s"
     end = real_time() + 15
     while real_time() < end and any(x["title"] != "S" for x in f.read().values()):
         real_sleep(0.1)
     assert all(x["title"] == "S" and x["duration_ms"] == 9000 for x in f.read().values()), "details never arrived"
+
+
+def first_check_waits_for_song_names():
+    """After a restart the first song was called 'Song info loading...'."""
+    sm.spotify_get_track_info = lambda *a: real_sleep(1.6) or {"sp_track_name": "S", "sp_track_duration": 9}
+    sm.spotify_get_friends_json = lambda tok, backend=None: {"friends": [{"user": {"uri": "spotify:user:z"}, "track": {"uri": "spotify:track:first"}, "isPlaying": True, "timestamp": 5}]}
+    f = la.Feed("c"); f.token = lambda: "T"; f.names["spotify:user:z"] = "Z"; f._refresh_names = lambda tok: setattr(f, "names_at", 1)
+    assert f.read()["spotify:user:z"]["title"] == "S"
 
 
 def unknown_names_are_not_looked_up_every_check():
@@ -57,7 +66,7 @@ def slow_notification_does_not_delay_the_switch():
 
 
 def slow_playlist_saving_does_not_delay_the_switch():
-    sp = Spotify(); e = setup(sp, [(0, "A"), (40, "B")])
+    sp = Spotify(dur=90); e = setup(sp, [(0, "A"), (40, "B")])
     main = threading.current_thread()
     e._record = e._save_waiting = lambda *a: T.sleep(20) if threading.current_thread() is main else None
     run(e, 60)
@@ -78,5 +87,5 @@ def fewer_requests():
     print("       requests to Spotify in 5 minutes:", len(sp.calls))
 
 
-cases(slow_song_details_do_not_delay_the_feed, unknown_names_are_not_looked_up_every_check, page_does_not_block_song_changes,
+cases(slow_song_details_do_not_delay_the_feed, first_check_waits_for_song_names, unknown_names_are_not_looked_up_every_check, page_does_not_block_song_changes,
       slow_notification_does_not_delay_the_switch, slow_playlist_saving_does_not_delay_the_switch, page_reuses_stats, fewer_requests)

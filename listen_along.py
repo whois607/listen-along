@@ -71,8 +71,9 @@ spotify_sidebar.http = http
 spotify_sidebar.SCOPES_ME = ("user-read-playback-state user-modify-playback-state user-read-currently-playing "
                              "playlist-read-private playlist-modify-private playlist-modify-public")
 
-VERSION = "2.5.1"
+VERSION = "2.5.2"
 WHATS_NEW = [
+    "Restarting or updating while you're paused no longer starts music on you, and song endings aren't cut off even when you're 15 seconds behind.",
     "Fixed a cause of missed song changes and songs left in your queue: Spotify's odd replies to pause and queue were mistaken for failures.",
     "Save the Debug log as a file: open Debug log and tap Save log to Downloads. It includes a summary and the full log.",
     "The Debug log now lists which kinds of data Spotify sends (names of fields only, never what's in them), to see what else Listen Along could use.",
@@ -156,6 +157,7 @@ class Background:
 
 
 class Feed:
+    FIRST_WAIT = 5.0    # the same for the first check, so songs have names from the start
     LOOKUP_WAIT = 1.0   # seconds a check may wait for new song details; after that they show up when ready
 
     def __init__(self, cookie):
@@ -175,54 +177,32 @@ class Feed:
         for x in ("entityUri", "timestamp", "isPlaying", "contextUri")}
 
     def report_fields(self, log):
-        """List the fields Spotify sends in the debug log, once each: names and types only, never what's in them."""
-        found, count = {}, {}
+        """List the fields the friend feed sends in the debug log, once each: names and types only, never what's in them."""
+        found = set()
 
         def hook(reply, *a, **k):
             try:
-                url = urlparse(reply.url)
-                if "token" in url.path or url.netloc.startswith("accounts."):
-                    return   # login replies are none of this feature's business
-                feed = reply.url.split("?")[0] == sm.SPOTIFY_LISTENING_ACTIVITY_URL
-                where = "friend feed" if feed else self._endpoint(url, reply.request)
-                count[where] = count.get(where, 0) + 1
-                if reply.status_code != 200 or count[where] > (500 if feed else 20) or len(reply.content) > 500_000:
+                if reply.url.split("?")[0] != sm.SPOTIFY_LISTENING_ACTIVITY_URL or reply.status_code != 200:
                     return
                 fields = {}
                 self._fields(reply.json(), "", fields)
-                seen = found.setdefault(where, set())
-                new = [f"{n} ({t})" for n, t in sorted(fields.items()) if n not in seen and not (feed and n in self.USED)]
-                used = [n.rsplit(".", 1)[-1] for n in sorted(fields) if n not in seen and feed and n in self.USED]
-                seen.update(fields)
+                fresh = {n: t for n, t in sorted(fields.items()) if n not in found}
+                new = [f"{n} ({t})" for n, t in fresh.items() if n not in self.USED]
+                used = [n.rsplit(".", 1)[-1] for n in fresh if n in self.USED]
+                found.update(fields)
                 if used:
-                    log(f"Spotify's {where} sends, already used: {', '.join(dict.fromkeys(used))}"
+                    log(f"Spotify's friend feed sends, already used: {', '.join(dict.fromkeys(used))}"
                         + ("" if new else ". Nothing else."))
-                for i in range(0, len(new), 40):
-                    log(f"Spotify's {where} sends{', not used' if feed else ''}: {', '.join(new[i:i + 40])}")
+                if new:
+                    log(f"Spotify's friend feed sends, not used: {', '.join(new[:60])}")
             except Exception:
                 pass   # only a curiosity: never get in the way of the reply itself
         sm.SESSION.hooks["response"] = [hook]
 
-    @staticmethod
-    def _endpoint(url, request):
-        """A readable name for an address, without ids or usernames."""
-        parts, out = [x for x in url.path.split("/") if x], []
-        for i, x in enumerate(parts):
-            private = i and parts[i - 1] in ("profile", "user", "users") or not re.fullmatch(r"[a-z][a-z-]*|v\d+", x)
-            out.append("ID" if private else x)
-        try:   # the web player asks for everything at one address and names the question
-            asked = parse_qs(url.query).get("operationName", [""])[0] or json.loads(request.body or b"{}").get("operationName", "")
-        except Exception:
-            asked = ""
-        return "/".join(out) + (f" [{asked}]" if re.fullmatch(r"[A-Za-z]{1,40}", str(asked)) else "")
-
     def _fields(self, x, path, out, depth=0):
         if isinstance(x, dict) and depth < 12:
             people = {u.split(":")[-1] for u in list(self.names)} | set(list(self.names.values()))
-            for k, v in x.items():
-                if "color" in k.lower() or k == "visualIdentity":
-                    continue   # dozens of cover art colours, no use to us
-                # some replies use ids or usernames as field names
+            for k, v in x.items():   # some replies use ids or usernames as field names
                 plain = re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_-]{0,39}", k) and k not in people and not re.search(r"\d{3}", k)
                 self._fields(v, f"{path}.{k if plain else '(id)'}".lstrip("."), out, depth + 1)
         elif isinstance(x, list) and x and depth < 12:
@@ -444,7 +424,8 @@ class Feed:
         """Returns {user_uri: friend dict} with live play state. Song and playlist names are looked up in the
         background, so a slow lookup for one friend never holds up a song change."""
         tok = self.token()
-        if not self.names_at:
+        first = not self.names_at
+        if first:
             self._refresh_names(tok)          # first check: get real names straight away
         else:
             self.bg.run("names", lambda: self._refresh_names(tok))
@@ -472,7 +453,7 @@ class Feed:
                     if name:
                         self.names[uid] = name
                 new.append(self.bg.run(("name", uid), look_up_name))
-        end = time.monotonic() + self.LOOKUP_WAIT
+        end = time.monotonic() + (self.FIRST_WAIT if first else self.LOOKUP_WAIT)
         for done in new:
             if done:
                 done.wait(max(0, end - time.monotonic()))
@@ -921,7 +902,8 @@ class Engine:
         self.follow = {"id": settings["follow"], "played": None, "queued": None, "pending": None, "armed": False}
         self.me = {"paused_since": None, "away": False, "parked": False, "checked": 0.0, "user_paused": False, "our_play_at": 0.0}
         self.findings = []
-        self.events = list(load_json(LOG_FILE, []))[-self.LOG_MAX:]
+        self.events = [x for x in load_json(LOG_FILE, [])     # v2.4.4 to v2.5.1 listed far too many fields
+                       if not re.search(r"Spotify's (pathfinder|playlist/|user-profile)", x)][-self.LOG_MAX:]
         self.player.switch_method = settings["switch"]
         self.my_left, self.my_left_at = None, 0.0
         self.my_cache = None          # (time, playing, uri)
@@ -935,7 +917,7 @@ class Engine:
 
     def set_follow(self, fid):
         with self.lock:
-            self.follow = {"id": fid, "played": None, "queued": None, "pending": None, "armed": True}
+            self.follow = {"id": fid, "played": None, "queued": None, "pending": None, "armed": True, "asked": True}
             self.me = {"paused_since": None, "away": False, "parked": False, "checked": 0.0, "user_paused": False, "our_play_at": 0.0}
             name = self.friends.get(fid, {}).get("name", "friend") if fid else None
             self.prev = None
@@ -1482,6 +1464,8 @@ class Engine:
         if fr["is_playing"] and not failed_ours:
             return
         tries = self.me.setdefault("park_tries", {})
+        if tries.get("no device"):
+            return   # Spotify is closed: nothing to fix until you play something again
         n, last = tries.get(fr["uri"], (0, 0))
         if n >= 3 or time.time() - last < 60:
             return
@@ -1493,6 +1477,7 @@ class Engine:
             self.me["parked_at"] = time.time()
             self.log(f"  fixed: {how}")
         except Exception as e:
+            tries["no device"] = isinstance(e, RuntimeError)
             self.log_err("fixing last played", e)
 
     def _park_quietly(self, fr):
@@ -1697,7 +1682,7 @@ class Engine:
     def _next_interval(self):
         left = self._my_left_now()
         near_end = left is not None and left <= 12000 + min(self.work_secs, 10) * 1000
-        if near_end or self.follow.get("verify") or self._in_end_window() or self.follow.get("waiting") or self.follow.get("candidate"):
+        if near_end or self.follow.get("verify") or self.follow.get("finishing") or self._in_end_window() or self.follow.get("waiting") or self.follow.get("candidate"):
             return 2          # check fast around song changes
         return 5 if self.follow["id"] else POLL_SECONDS
 
@@ -1732,10 +1717,9 @@ class Engine:
 
         # 1a. Your copy of their song is about to end and they haven't moved on yet:
         #     pause just before the end so Spotify never starts one of your songs / autoplay.
-        soon = min(max(4500, (self.work_secs + 2) * 1000 + 1200), 12000)   # no later check would catch it
         if (following_live and st["playing"] and f["played"]
                 and st["uri"] == f["played"] and fr["uri"] == f["played"]
-                and 0 < st["left"] <= soon and not f.get("waiting")):
+                and 0 < st["left"] <= self._no_later_check() and not f.get("waiting")):
             end = time.time() + st["left"] / 1000
             if self.read_secs < 1 and end - time.time() > 2.8:   # one last look at what they're on
                 time.sleep(end - time.time() - 2.4)
@@ -1829,6 +1813,10 @@ class Engine:
                     self.log_err("setting last played", e)
                     self.status = f"You stopped listening (couldn't set last played: {e})"
 
+    def _no_later_check(self):
+        """With this many ms left, the song would end before the next check: deal with its ending now."""
+        return min(max(4500, (self.work_secs + 2) * 1000 + 1200), 12000)
+
     def _their_song_ran_out(self):
         """Going by the last time we saw you playing, has the song listen along gave you reached its end?"""
         return bool(self.prev and self.follow["played"] and self.prev[0] == self.follow["played"]
@@ -1855,7 +1843,7 @@ class Engine:
         return True
 
     AWAY_AFTER = 120     # seconds paused before "you stopped listening"
-    FINISH_MS = 8000     # let a song finish if this little of it is left when they change song
+    FINISH_MS = 15000    # let a song finish if this little of it is left when they change song
     OFFLINE_AFTER = 90   # seconds stopped before it counts as "offline" (ignores short pauses)
 
     def _check_alerts(self, data):
@@ -1961,15 +1949,26 @@ class Engine:
                 if (f["played"] and before["uri"] == f["played"] and not before["playing"] and not f.get("waiting")
                         and not self._their_song_ran_out() and now - self.me["our_play_at"] >= 8):
                     return   # you just paused: _check_me takes it from here
+                if not f["played"] and not f.get("asked") and not before["playing"]:
+                    # Listen Along just restarted (an update, say) and you aren't playing anything: stay quiet
+                    self.me.update(user_paused=True, paused_since=now)
+                    self.log("started while you're not playing: listen along won't start songs on you until you press play")
+                    self.status = f"Press play in Spotify to join {fr['name']}."
+                    return
                 if before["uri"] == uri and before["playing"] and not again:
                     self.log(f"{fr['name']} -> \"{fr['title']}\": you're already on it")
                     f.update(started, played_at=time.time() - max(0, dur - before["left"]) / 1000)
                     self.status = f"With {fr['name']}: {fr['title']}"
                     return
+                ending = before["playing"] and before["uri"] == f["played"] and 900 < before["left"] <= self.FINISH_MS
+                f["finishing"] = bool(ending and before["left"] > self._no_later_check())
+                if f["finishing"]:   # keep checking meanwhile, in case they skip again or you pause
+                    self.status = f"Letting your song finish, then {fr['title']}"
+                    return
                 self.log(f"{fr['name']} -> \"{fr['title']}\": switching you ({self.settings['switch']}); "
                          f"you were on {self.feed_title(before['uri'])}, {int(before['left'] / 1000)}s left")
                 # You run a few seconds behind them: let the end of the song play out instead of cutting it off
-                if before["playing"] and before["uri"] == f["played"] and 900 < before["left"] <= self.FINISH_MS:
+                if ending:
                     time.sleep((before["left"] - 900) / 1000)
                 self.me["our_play_at"] = time.time()
                 self.player.play(fr)
@@ -1983,6 +1982,7 @@ class Engine:
             return
         # Friend stopped / closed Spotify. Short pauses (e.g. while skipping) don't count.
         f["candidate"] = None
+        f["finishing"] = False
         since = f.get("stopped_since") or now
         f["stopped_since"] = since
         if f["pending"] and f["pending"]["uri"] == uri:

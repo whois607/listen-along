@@ -149,7 +149,7 @@ class Feed:
                       "is_playing": playing, "timestamp": int((self.t0 + ts) * 1000)}}
 
 
-def setup(sp, script, follow=True, settings=None, **feed):
+def setup(sp, script, follow=True, asked=True, settings=None, **feed):
     p = la.Player.__new__(la.Player)
     p.feed, p.me, p.mode, p.cooldown_until, p.desktop_ok = None, sp, "official app", 0.0, True
     p.desktop = []
@@ -161,7 +161,7 @@ def setup(sp, script, follow=True, settings=None, **feed):
     st.data.update({"save_off": ["f"], "last_follow": "f"}, **(settings or {}))
     e = la.Engine(Feed(script, sp.dur, **feed), p, st)
     e._sample_after_play = lambda *a: None   # debug-only, runs in its own thread
-    e.follow.update(id="f" if follow else None, armed=True)
+    e.follow.update(id="f" if follow else None, armed=True, asked=asked)   # asked: you tapped Listen along (not a restart)
     return e
 
 

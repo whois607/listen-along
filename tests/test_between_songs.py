@@ -54,6 +54,21 @@ def endings_are_not_chopped():
     assert max(lost) <= 1.5 and not own, f"seconds lost {lost}, others {own}\n" + sp.show()
 
 
+def endings_are_not_chopped_when_well_behind():
+    """On a real phone the gap was 10 to 12 seconds."""
+    sp = Spotify(); e = setup(sp, [(0, "A"), (50, "B"), (110, "C")], delay=0.5)
+    run(e, 150)
+    lost = [round(60 - (b - a), 1) for a, u, b, p in sp.heard if u in ("A", "B")]
+    assert max(lost) <= 1.5 and sp.uri == "C", f"seconds lost {lost}\n" + sp.show()
+
+
+def pausing_while_an_ending_plays_out_is_respected():
+    sp = Spotify(); e = setup(sp, [(0, "A"), (50, "B")], delay=0.5)
+    run(e, 90, [(54, sp.you_pause)])
+    assert not sp.playing and sp.uri == "A", "\n" + sp.show()
+
+
 cases(playlist_song_is_not_restarted, same_song_under_another_id_is_not_restarted,
       song_you_already_reached_is_not_restarted, own_music_does_not_take_over, own_pick_is_left_alone,
-      endings_are_not_chopped)
+      endings_are_not_chopped, endings_are_not_chopped_when_well_behind,
+      pausing_while_an_ending_plays_out_is_respected)

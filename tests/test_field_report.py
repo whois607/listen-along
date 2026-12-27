@@ -45,13 +45,12 @@ def start():
 
 
 def feed_fields_are_listed_and_new_ones_marked():
-    f, log = start(); extra.update(extractedColors={"a": 1}, deviceType="PHONE-VALUE", session={"memberCount": 4})
+    f, log = start(); extra.update(deviceType="PHONE-VALUE", session={"memberCount": 4})
     d = sm.spotify_get_friends_json("T")
     text = "\n".join(log)
     assert d["friends"][0]["isPlaying"], "the feed itself must still work"
     assert "deviceType (text)" in text and "session.memberCount (number)" in text, text
     assert "isPlaying" in text and "not used" in text, text
-    assert "olor" not in text, text
     assert "PHONE-VALUE" not in text and "secretname" not in text and T1 not in text, text
 
 
@@ -61,10 +60,10 @@ def only_new_fields_are_logged_later():
     assert len(log) == n + 1 and "shuffle (yes/no)" in log[-1] and "contextUri" not in log[-1], log
 
 
-def other_replies_are_listed_without_names():
+def only_the_friend_feed_is_listed():
+    """The other replies were checked once (December 2026): hundreds of fields, too many for the log."""
     f, log = start(); sm.SESSION.get(BASE + "/user-profile-view/v3/profile/secretname?x=1")
-    text = "\n".join(log)
-    assert "followers_count (number)" in text and "secretname" not in text and "Secret" not in text, text
+    assert not log, log
 
 
 def login_replies_are_never_looked_at():
@@ -81,5 +80,5 @@ def starting_twice_does_not_double_up():
     assert len(sm.SESSION.hooks["response"]) == 1 and log
 
 
-cases(feed_fields_are_listed_and_new_ones_marked, only_new_fields_are_logged_later, other_replies_are_listed_without_names,
+cases(feed_fields_are_listed_and_new_ones_marked, only_new_fields_are_logged_later, only_the_friend_feed_is_listed,
       login_replies_are_never_looked_at, odd_replies_are_harmless, starting_twice_does_not_double_up)
