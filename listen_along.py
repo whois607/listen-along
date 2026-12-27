@@ -49,14 +49,31 @@ except ImportError:  # spotify_monitor depends on python-dotenv, so this is just
 APP_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(APP_DIR))
 import spotify_sidebar  # noqa: E402
-from spotify_sidebar import Account, SpotifyError, http, load_client_id  # noqa: E402  (shared helpers)
+from spotify_sidebar import Account, SpotifyError, load_client_id  # noqa: E402  (shared helpers)
+
+_plain_http = spotify_sidebar.http
+
+
+def http(method, url, **kw):
+    """Spotify answers some playback commands (pause, queue...) with text that isn't JSON. They worked, so that isn't
+    an error. Patched from here because an update only replaces this file, not spotify_sidebar.py."""
+    try:
+        return _plain_http(method, url, **kw)
+    except json.JSONDecodeError:
+        if method != "GET" and "/me/player" in url:
+            return 200, None
+        raise
+
+
+spotify_sidebar.http = http
 
 # Playback + saving friends' songs to playlists
 spotify_sidebar.SCOPES_ME = ("user-read-playback-state user-modify-playback-state user-read-currently-playing "
                              "playlist-read-private playlist-modify-private playlist-modify-public")
 
-VERSION = "2.5.0"
+VERSION = "2.5.1"
 WHATS_NEW = [
+    "Fixed a cause of missed song changes and songs left in your queue: Spotify's odd replies to pause and queue were mistaken for failures.",
     "Save the Debug log as a file: open Debug log and tap Save log to Downloads. It includes a summary and the full log.",
     "The Debug log now lists which kinds of data Spotify sends (names of fields only, never what's in them), to see what else Listen Along could use.",
     "Friends listening in a Spotify Jam now show as 'In a Spotify Jam'.",
@@ -202,7 +219,10 @@ class Feed:
     def _fields(self, x, path, out, depth=0):
         if isinstance(x, dict) and depth < 12:
             people = {u.split(":")[-1] for u in list(self.names)} | set(list(self.names.values()))
-            for k, v in x.items():   # some replies use ids or usernames as field names
+            for k, v in x.items():
+                if "color" in k.lower() or k == "visualIdentity":
+                    continue   # dozens of cover art colours, no use to us
+                # some replies use ids or usernames as field names
                 plain = re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_-]{0,39}", k) and k not in people and not re.search(r"\d{3}", k)
                 self._fields(v, f"{path}.{k if plain else '(id)'}".lstrip("."), out, depth + 1)
         elif isinstance(x, list) and x and depth < 12:
@@ -2112,7 +2132,7 @@ code{background:var(--bg);border:1px solid var(--line);padding:1px 6px;border-ra
 .top li{margin:4px 0;font-size:13.5px}.top{padding-left:20px;margin:4px 0}
 table.st{width:100%;border-collapse:collapse;font-size:13px}table.st td,table.st th{padding:7px 4px;text-align:left;border-bottom:1px solid var(--line)}
 table.st th{color:var(--dim);font-weight:600}
-pre#ev{white-space:pre-wrap;font-size:12px;color:var(--dim);margin:0;max-height:60vh;overflow:auto}
+pre#ev{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;color:var(--dim);margin:0;max-height:60vh;overflow:auto}
 footer{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0 6px}
 </style><script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script></head>

@@ -46,7 +46,8 @@ in tests, commits or issues. Never print the cookie or key.
 - **User stops** (`AWAY_AFTER`, 120s paused): `_park_quietly` leaves the friend's last song as the user's last
   played, only if they stopped on a song listen along gave them (never over their own music).
 - **App page**: Firefox on Android only installs HTTPS pages as a standalone app, so the page is hosted on Pages and
-  calls `http://127.0.0.1:8777` with a private key (CORS allows `*.github.io`).
+  calls `http://127.0.0.1:8777` with a private key (CORS allows `*.github.io`). Confirmed working on the user's phone.
+  It shows the page from `main`, so page changes on a branch only appear at the local address.
 - **Field report** (`Feed.report_fields`): logs the names and types of fields Spotify sends, once each. Never log what's
   in them, usernames, or anything from login replies.
 - **Profiles**: public playlists are only fetched when a profile is opened, never in the background. Playlists that go
@@ -63,6 +64,8 @@ in tests, commits or issues. Never print the cookie or key.
 - Never put a song in the user's queue to skip to it: the API can't take it out again, so it plays later.
 - Spotify's status lags by seconds and may show the same song under another id (`Player.my_state` maps it back):
   neither means the switch failed, so don't start the song again (`_landed`).
+- Spotify answers some playback commands with non-JSON text and a 200: that is success (`http` in `listen_along.py`,
+  since updates don't replace `spotify_sidebar.py`).
 - One 5xx, timeout or "Restriction violated" must not switch to desktop mode, which lasts until a restart.
 - A song running out, or a status hiccup, isn't the user pausing.
 - Settings are saved through a temp file plus `.bak`; a half-written file once risked losing everything.
@@ -71,7 +74,6 @@ in tests, commits or issues. Never print the cookie or key.
 
 As of v2.4.1 (27 December 2026), ask the user before assuming these work:
 
-- The installed Firefox app page reaching `127.0.0.1` from HTTPS.
 - All v2.4.1 fixes: tested against the pretend Spotify only.
 - Friend profiles: the public playlists endpoint has only been tested with fake data.
 - "What everyone plays from": Spotify giving no context for the user's own song is counted as a single song.

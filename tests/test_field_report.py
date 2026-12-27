@@ -45,12 +45,13 @@ def start():
 
 
 def feed_fields_are_listed_and_new_ones_marked():
-    f, log = start(); extra.update(deviceType="PHONE-VALUE", session={"memberCount": 4})
+    f, log = start(); extra.update(extractedColors={"a": 1}, deviceType="PHONE-VALUE", session={"memberCount": 4})
     d = sm.spotify_get_friends_json("T")
     text = "\n".join(log)
     assert d["friends"][0]["isPlaying"], "the feed itself must still work"
     assert "deviceType (text)" in text and "session.memberCount (number)" in text, text
     assert "isPlaying" in text and "not used" in text, text
+    assert "olor" not in text, text
     assert "PHONE-VALUE" not in text and "secretname" not in text and T1 not in text, text
 
 
