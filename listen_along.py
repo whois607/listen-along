@@ -55,8 +55,9 @@ from spotify_sidebar import Account, SpotifyError, http, load_client_id  # noqa:
 spotify_sidebar.SCOPES_ME = ("user-read-playback-state user-modify-playback-state user-read-currently-playing "
                              "playlist-read-private playlist-modify-private playlist-modify-public")
 
-VERSION = "2.4.1"
+VERSION = "2.4.2"
 WHATS_NEW = [
+    "'Somewhere else in Spotify' is gone: more kinds of source are named, and any that still aren't show their type and go in the Debug log.",
     "Fixes: smoother song changes (no restarts, no chopped endings, no stray songs in between), and song changes that got lost are sent again.",
     "Your queue is left alone. When a friend goes offline nothing is queued unless you choose it in Listen along settings, and pausing your own music never swaps it for theirs. 'Queue and skip' is gone.",
     "Songs reliably reach your friends' playlists: anything that can't be saved right away is kept and saved later, even after a restart.",
@@ -142,6 +143,7 @@ class Feed:
         self.bg = Background()
         self.contexts = {}         # (context uri, friend uri) -> what context_info found
         self.last_ctx = {}         # friend uri -> (track uri, context uri)
+        self.unknown, self.log = set(), None   # source types we couldn't name, and where to report them
         self.name_tried = {}       # friend uri -> when we last looked up their name
         self.names = {}            # user uri -> display name (from buddylist)
         self.names_at = 0.0
@@ -240,7 +242,7 @@ class Feed:
             return hit
         parts = ctx.split(":")
         kind_word, cid = (parts[1] if len(parts) > 2 else ""), parts[-1]
-        out = {"kind": self._plain_kind(ctx), "name": "", "url": None, "ok": True, "at": time.time(),
+        out = {**self._source_label(ctx), "url": None, "ok": True, "at": time.time(),
                "tries": (hit or {}).get("tries", 0) + 1}
         if kind_word in ("album", "playlist", "artist"):
             out["url"] = f"https://open.spotify.com/{kind_word}/{cid}"
@@ -287,20 +289,51 @@ class Feed:
                 out["kind"] = "Spotify playlist"
             elif owner:
                 out["kind"] = f"Playlist by {owner}"
+        elif kind_word == "list" and self._list_artist(ctx):   # a list from an artist's page
+            artist = self._list_artist(ctx)
+            name = self._service_name("artist", "spotify:artist:" + artist, tok)
+            out.update(name=name, ok=bool(name), url="https://open.spotify.com/artist/" + artist)
         self.contexts[key] = out
         return out
 
     @staticmethod
-    def _plain_kind(ctx):
+    def _list_artist(ctx):
+        m = re.search(r"\bartist[_:]([A-Za-z0-9]{22})$", ctx)
+        return m.group(1) if m else None
+
+    UNKNOWN = "Source Listen Along doesn't know yet"
+
+    def _source_label(self, ctx):
+        """{"kind", "name"} before any lookup. For an unknown type, the name is the readable part of the address
+        ("list, fresh picks"), and the address goes in the debug log so support for it can be added."""
+        kind = self._plain_kind(ctx)
+        if kind != self.UNKNOWN:
+            return {"kind": kind, "name": ""}
+        safe = re.sub(r"^(spotify:user:)[^:]+", r"\1(name hidden)", ctx)
+        if safe not in self.unknown:
+            self.unknown.add(safe)
+            if self.log:
+                self.log(f"unknown source type, please report this line: {safe}")
+        words = [w.replace("-", " ") for w in safe.split(":")[1:] if re.fullmatch(r"[a-z]+(-[a-z]+)*", w)]
+        return {"kind": kind, "name": ", ".join(words[:3])}
+
+    @classmethod
+    def _plain_kind(cls, ctx):
         """A plain label for any source, never a raw Spotify address."""
         if ctx.endswith(":collection") or ctx.startswith("spotify:collection"):
             return "Their Liked Songs"
         if ":playlist:37i9dQZF1E" in ctx:
             return "Spotify mix made for them"
+        if re.match(r"spotify:user:[^:]+:collection:", ctx):
+            return "Their library"
+        if ctx.startswith("spotify:list:") and cls._list_artist(ctx):
+            return "Artist page"
+        if re.fullmatch(r"spotify:user:[^:]+", ctx):
+            return "A Spotify profile"
         return {"album": "Album", "playlist": "Playlist", "artist": "Artist", "show": "Podcast",
                 "episode": "Podcast episode", "station": "Radio", "radio": "Radio", "search": "Spotify search",
-                "genre": "Spotify browse page", "user": "A Spotify profile"}.get(
-                    (ctx.split(":") + ["", ""])[1], "Somewhere else in Spotify")
+                "genre": "Spotify browse page", "webapi": "Started by another app"}.get(
+                    (ctx.split(":") + ["", ""])[1], cls.UNKNOWN)
 
     def _context_uri(self, friend_uri, track_uri, ctx):
         """Tidy up old-style playlist addresses, and remember the source if the feed drops it mid-song."""
@@ -318,7 +351,7 @@ class Feed:
             return {"kind": "Spotify didn't share the source", "name": "", "url": None}
         if ":track:" in ctx:
             return self.context_info(ctx, friend_uri, {}, None, track_uri)
-        return self.contexts.get((ctx, friend_uri)) or {"kind": self._plain_kind(ctx), "name": "", "url": None}
+        return self.contexts.get((ctx, friend_uri)) or {**self._source_label(ctx), "url": None}
 
     def read(self):
         """Returns {user_uri: friend dict} with live play state. Song and playlist names are looked up in the
@@ -2340,6 +2373,7 @@ def main():
     feed.fallback = player.official_track if player.me else None
     feed.official_get = (lambda path: player.me.call("GET", path)[1]) if player.me else None
     engine = Engine(feed, player, Settings())
+    feed.log = engine.log
     engine.start()
 
     key_file = APP_DIR / ".listen_along_key"

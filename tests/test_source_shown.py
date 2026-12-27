@@ -75,6 +75,32 @@ def failed_lookup_is_retried_soon():
     assert info(f, AL)["name"] == "Blue", "still nameless 45s later"
 
 
+def known_special_addresses_are_named():
+    a = "a1" * 11
+    f = feed({"spotify:artist:" + a: "Ashnikko"})
+    c = info(f, f"spotify:list:some-new-list:artist_{a}")
+    assert c["name"] == "Ashnikko" and "rtist" in c["kind"], c
+    assert "another app" in info(f, "spotify:webapi:abc123")["kind"]
+    assert info(f, "spotify:user:zed:collection:album:x")["kind"] == "Their library"
+
+
+def unknown_sources_say_what_type_they_are():
+    c = info(feed(), "spotify:list:fresh-picks:" + "b2" * 11)
+    assert "list" in c["name"] and "fresh picks" in c["name"] and "b2b2" not in c["name"], c
+    c = info(feed(), "spotify:user:secretname:shelf")
+    assert "shelf" in c["name"] and "secretname" not in c["name"], c
+
+
+def unknown_sources_are_logged_once_without_usernames():
+    f, log = feed(), []; f.log = log.append
+    for ctx in ("spotify:user:secretname:shelf", "spotify:user:secretname:shelf", "spotify:list:fresh:zz9", AL):
+        sm.spotify_get_friends_json = lambda tok, backend=None: {"friends": [{"user": {"uri": ME}, "track": {"uri": T1, "context": {"uri": ctx}}, "isPlaying": True, "timestamp": 5}]}
+        f.read()
+    assert len(log) == 2 and "spotify:list:fresh:zz9" in log[1] and "secretname" not in "".join(log), log
+
+
 cases(playlist_name_survives_failed_lookups, album_name_without_developer_app, kind_shows_even_if_every_lookup_fails,
       artist_name_shows, old_style_playlist_address, unknown_sources_still_say_something,
-      source_missing_for_one_check_is_remembered, no_source_at_all_says_so, failed_lookup_is_retried_soon)
+      source_missing_for_one_check_is_remembered, no_source_at_all_says_so, failed_lookup_is_retried_soon,
+      known_special_addresses_are_named, unknown_sources_say_what_type_they_are,
+      unknown_sources_are_logged_once_without_usernames)
