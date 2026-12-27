@@ -55,8 +55,9 @@ from spotify_sidebar import Account, SpotifyError, http, load_client_id  # noqa:
 spotify_sidebar.SCOPES_ME = ("user-read-playback-state user-modify-playback-state user-read-currently-playing "
                              "playlist-read-private playlist-modify-private playlist-modify-public")
 
-VERSION = "2.4.4"
+VERSION = "2.5.0"
 WHATS_NEW = [
+    "Save the Debug log as a file: open Debug log and tap Save log to Downloads. It includes a summary and the full log.",
     "The Debug log now lists which kinds of data Spotify sends (names of fields only, never what's in them), to see what else Listen Along could use.",
     "Friends listening in a Spotify Jam now show as 'In a Spotify Jam'.",
     "'Somewhere else in Spotify' is gone: more kinds of source are named, and any that still aren't show their type and go in the Debug log.",
@@ -751,10 +752,13 @@ def _version_tuple(v):
         return (0,)
 
 
+DOWNLOADS = Path("/storage/emulated/0/Download")   # on Android
+
+
 def find_update():
     """Look in Downloads for a newer listen_along*.py. Returns {"version", "path"} or None."""
     import re
-    roots = [Path("/storage/emulated/0/Download")] if _is_android() else [Path.home() / "Downloads"]
+    roots = [DOWNLOADS] if _is_android() else [Path.home() / "Downloads"]
     best = None
     for root in roots:
         if not root.is_dir():
@@ -896,6 +900,7 @@ class Engine:
         # Resume listening along with whoever you picked last time.
         self.follow = {"id": settings["follow"], "played": None, "queued": None, "pending": None, "armed": False}
         self.me = {"paused_since": None, "away": False, "parked": False, "checked": 0.0, "user_paused": False, "our_play_at": 0.0}
+        self.findings = []
         self.events = list(load_json(LOG_FILE, []))[-self.LOG_MAX:]
         self.player.switch_method = settings["switch"]
         self.my_left, self.my_left_at = None, 0.0
@@ -1318,7 +1323,52 @@ class Engine:
                 ([t, a, secs] for t, a, secs in sh.values()), key=lambda x: -x[2])[:5]
         return {"periods": periods, "daily": daily, "top": top, "started": self.stats.get("started")}
 
-    LOG_MAX = 200
+    LOG_MAX = 600        # lines kept in the file
+    LOG_SHOWN = 200      # lines sent to the page, which asks every 3 seconds
+    FINDINGS = ("Spotify's ", "unknown source type")   # logged once per run, so kept apart from the rest
+
+    def log_text(self):
+        """The whole debug log as a plain text file: a summary first, then every line, oldest first."""
+        s, events, f = self.settings, list(self.events), self.follow
+        you = self.me
+        offline = {"none": "leave my music alone", "queue": "queue their last song", "now": "switch to it"}
+        errors = {}
+        for x in events:
+            if "  ERROR " in x:
+                what = x.split("  ERROR ", 1)[1]
+                errors[what] = errors.get(what, 0) + 1
+        out = [f"Listen Along debug log, saved {time.strftime('%d/%m/%Y %H:%M:%S %Z')}",
+               "Contains your friends' names and songs: share it privately, not in a public issue.", "",
+               "== Setup ==",
+               f"Version: {VERSION}   Python: {platform.python_version()}   spotify_monitor: {getattr(sm, 'VERSION', '?')}",
+               f"System: {'Android' if _is_android() else platform.system()}   Playback: {self.player.mode}",
+               f"Running for: {fmt_hm(time.time() - getattr(self, 'started_at', time.time()))}   "
+               f"Last check took: {self.work_secs:.1f}s (friend feed {self.read_secs:.1f}s)",
+               f"Switch songs by: {s['switch']}   When they go offline: {offline.get(s['offline'], s['offline'])}   "
+               f"Leave last played: {'on' if s['park'] else 'off'}",
+               f"Songs waiting to be saved: {sum(len(v) for v in s['to_save'].values())}", "",
+               "== Right now ==", f"Status: {self.status}", f"Feed error: {self.error or 'none'}",
+               f"Following: {(self.friends.get(f['id']) or {}).get('name', 'yes') if f['id'] else 'nobody'}   "
+               f"Waiting for their next song: {bool(f.get('waiting'))}   You paused: {bool(you.get('user_paused'))}", "",
+               "== What Spotify sends ==", *(list(self.findings) or ["Nothing recorded yet this run"]), "",
+               "== Errors ==", *([f"{n}x  {what}" for what, n in errors.items()] or ["None"]), "",
+               f"== Log, oldest first ({len(events)} lines) ==", *events, ""]
+        text = "\n".join(out)
+        for secret in (getattr(self, "key", None), s["ntfy_topic"], os.environ.get("SP_DC_COOKIE")):
+            if secret:
+                text = text.replace(secret, "(hidden)")
+        return text
+
+    def save_log(self, on_this_phone):
+        """Straight into Downloads if the page is open on the phone itself; otherwise the browser downloads it."""
+        name, text = time.strftime("listen-along-log-%Y%m%d-%H%M%S.txt"), self.log_text()
+        if on_this_phone and _is_android():
+            try:
+                (DOWNLOADS / name).write_text(text, encoding="utf-8")
+                return {"saved": True, "name": name}
+            except OSError as e:
+                self.log_err("saving the log to Downloads", e)
+        return {"saved": False, "name": name, "text": text}
 
     def log_err(self, where, e):
         """Errors go in the log too (not just the status line), without repeating the same one every poll."""
@@ -1333,6 +1383,9 @@ class Engine:
     def log(self, msg):
         self.events.append(time.strftime("%d/%m %H:%M:%S") + "  " + msg)
         del self.events[:-self.LOG_MAX]
+        if msg.startswith(self.FINDINGS):
+            self.findings.append(msg)
+            del self.findings[:-100]
         try:
             save_json(LOG_FILE, self.events)
         except OSError:
@@ -1983,7 +2036,7 @@ class Engine:
                     "alive_s": round(time.time() - getattr(self, "heartbeat", time.time())),
                     "uptime_s": round(time.time() - getattr(self, "started_at", time.time())),
                     "you": you, "switch": self.settings["switch"], "stats": stats, "save_off": self.settings["save_off"],
-                    "playlists": self.settings["playlists"], "events": list(self.events),
+                    "playlists": self.settings["playlists"], "events": self.events[-self.LOG_SHOWN:],
                     "topic": self.settings["ntfy_topic"], "phone_url": self.phone_url}
 
 
@@ -2105,7 +2158,8 @@ footer{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0 6px}
 <button onclick="api('/api/recap_now',{}).then(draw)">Send recap now</button></div></div></details>
 <details class="card"><summary>Other devices</summary><div class="in"><p class="s" style="margin-top:0">On the same Wi-Fi as the computer running Listen Along: scan this, then add it to your home screen.</p>
 <div id="qr"></div><p class="s" id="pu" style="word-break:break-all"></p></div></details>
-<details class="card"><summary>Debug log</summary><div class="in"><pre id="ev"></pre></div></details>
+<details class="card"><summary>Debug log</summary><div class="in">
+<button class="wide" id="svlog" onclick="saveLog()">Save log to Downloads</button><p class="s" id="svmsg" role="status">Saves the full log as a text file you can attach to a chat.</p><pre id="ev"></pre></div></details>
 <footer><button onclick="doRestart()">Restart Listen Along</button></footer>
 <script>
 const SHELL=!!window.LA_SHELL;const BASE=SHELL?'http://127.0.0.1:8777':'';
@@ -2116,6 +2170,11 @@ if(SHELL&&_h.get('k')&&history.replaceState)history.replaceState(null,'',locatio
 if('serviceWorker' in navigator){navigator.serviceWorker.register('sw.js').catch(()=>{})}let qrDone=false;
 async function api(p,b){const r=await fetch(BASE+p+'?k='+encodeURIComponent(K||''),b?{method:'POST',body:JSON.stringify(b)}:{});
  if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}
+async function saveLog(){const m=document.getElementById('svmsg');m.textContent='Saving...';let r;
+ try{r=await api('/api/savelog',{})}catch(e){m.textContent="Couldn't save it. Is Listen Along running and up to date?";return}
+ if(!r.saved){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([r.text],{type:'text/plain;charset=utf-8'}));a.download=r.name;
+  document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000)}
+ m.textContent=(r.saved?'Saved to your Downloads folder: ':'Downloaded by your browser: ')+r.name}
 const START_URL='intent:#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;package=com.termux;end';
 function setDown(on,why){const pill=document.getElementById('pill'),d=document.getElementById('down');
  if(!on){d.innerHTML='';return}
@@ -2374,6 +2433,9 @@ def make_handler(engine, key):
                 engine.log("restart requested from the page")
                 self._ok({"ok": True, "msg": restart_self()})
                 return
+            elif p == "/api/savelog":
+                self._ok(engine.save_log(self.client_address[0] == "127.0.0.1"))
+                return
             elif p == "/api/toggle" and body.get("key") in ("moments", "recap"):
                 engine.settings.set(body["key"], bool(body.get("on")))
             elif p == "/api/recap_now":
@@ -2446,6 +2508,7 @@ def main():
     key_file = APP_DIR / ".listen_along_key"
     key = key_file.read_text().strip() if key_file.exists() else secrets.token_urlsafe(9)
     key_file.write_text(key)
+    engine.key = key
 
     host = "127.0.0.1" if local_only else "0.0.0.0"
     server = ThreadingHTTPServer((host, port), make_handler(engine, key))

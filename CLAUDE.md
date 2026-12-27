@@ -39,8 +39,8 @@ in tests, commits or issues. Never print the cookie or key.
   this path: song/playlist names, pushes and playlist saving run in the background (`Background`).
 - **Playlist saving**: `_note_songs` lists songs in the `to_save` setting, `_save_waiting` adds them and retries.
 - **Switch check**: after a switch, `_check_switch_landed` resends it if the user's Spotify never changed song.
-- **Song endings**: the user runs a few seconds behind, so the last `FINISH_MS` of a song plays out. Pause about 0.9s before the end if the friend hasn't changed song, so none of the user's own songs
-  sneaks in between.
+- **Song endings**: the user runs a few seconds behind, so the last `FINISH_MS` of a song plays out. Pause
+  about 0.9s before the end if the friend hasn't changed song, so none of the user's own songs sneaks in between.
 - **Friend offline**: after `OFFLINE_AFTER` (90s) the offline action (default: none) runs **once** per time they go offline
   (`follow["armed"]`). If the user was paused waiting for them, their own music resumes.
 - **User stops** (`AWAY_AFTER`, 120s paused): `_park_quietly` leaves the friend's last song as the user's last
@@ -76,4 +76,4 @@ As of v2.4.1 (27 December 2026), ask the user before assuming these work:
 - Friend profiles: the public playlists endpoint has only been tested with fake data.
 - "What everyone plays from": Spotify giving no context for the user's own song is counted as a single song.
 
-For new issues, ask for the **Debug log** (bottom of the page).
+For new issues, ask for the **Debug log** (bottom of the page, **Save log to Downloads**).
